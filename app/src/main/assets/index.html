@@ -152,7 +152,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
-const prefs = Object.assign({ stepLen: 0.7, decl: 2.0 }, store.get("ariane.prefs", {}));
+const prefs = Object.assign({ stepLen: 0.7, decl: 2.0, carry: 0 }, store.get("ariane.prefs", {}));
+const CARRY = ["En main, haut du téléphone vers l'avant", "Sur la poitrine, écran vers l'extérieur", "Sur la poitrine, écran vers moi"];
 
 function newSurvey(name) {
   const d = new Date();
@@ -189,10 +190,7 @@ const A = window.A = {
     sens.stepSeen = true; sens.stepSrc = src || sens.stepSrc; sens.stepCount = (sens.stepCount || 0) + n; updateChips();
     if (calib && calib.running) { calib.steps += n; renderCalib(); return; }
     if (!L || L.paused || sens.head == null) return;
-    // Escalier : si l'altitude change de plus de 9 cm par pas, la foulée horizontale est bien plus courte (giron ≈ 30 cm)
-    let sl = prefs.stepLen;
-    const tr = L.track, k = Math.min(4, tr.length - 1);
-    if (k >= 2 && L.altRef != null && Math.abs(L.z - tr[tr.length - 1 - k][2]) / k > 0.09) { sl = Math.min(sl, 0.3); L.stairSteps = (L.stairSteps || 0) + 1; }
+    const sl = prefs.stepLen;
     const h = sens.head * D2R;
     for (let i = 0; i < n; i++) { L.x += sl * Math.sin(h); L.y += sl * Math.cos(h); L.steps++; }
     L.track.push([L.x, L.y, L.z]);
@@ -712,13 +710,18 @@ function openSheet(html, onLive) {
   $("#sheet").innerHTML = '<div class="grip"></div>' + html; $("#sheet").hidden = false; $("#backdrop").hidden = false; $("#sheet").scrollTop = 0;
   sheetLive = onLive || null; if (sheetLive) sheetLive();
 }
-function closeSheet() { $("#sheet").hidden = true; $("#backdrop").hidden = true; sheetLive = null; calib = null; }
+function closeSheet() {
+  $("#sheet").hidden = true; $("#backdrop").hidden = true; sheetLive = null; calib = null;
+  if (NATIVE && Android.setCarry) Android.setCarry(prefs.carry || 0);
+}
 $("#backdrop").onclick = closeSheet;
 let toastT;
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3200); }
 
 /* Visée manuelle : le téléphone sert de compas-clinomètre. */
 function sheetManual(pre) {
+  // pour viser, le téléphone est tenu en main, quelle que soit la tenue choisie pour la marche
+  if (NATIVE && Android.setCarry) Android.setCarry(0);
   // pre = résultat d'une visée caméra : { len, az, pitch, spread }
   let cap = pre && pre.az >= 0 ? [pre.az, pre.pitch] : null;
   const fromCam = !!pre;
@@ -877,12 +880,16 @@ function sheetSettings() {
       <div class="field"><label for="sStep">Longueur de pas (m)</label><input id="sStep" inputmode="decimal" value="${fmt(prefs.stepLen, 2)}"></div>
       <div class="field"><label for="sDecl">Déclinaison (° Est +)</label><input id="sDecl" inputmode="decimal" value="${fmt(S.decl, 1)}"></div>
     </div>
+    <div class="field"><label for="sCarry">Tenue du téléphone pendant la marche</label>
+      <select id="sCarry">${CARRY.map((c, i) => `<option value="${i}"${i === prefs.carry ? " selected" : ""}>${c}</option>`).join("")}</select></div>
+    <p class="hint">Sur la poitrine (bretelle, harnais, pochette), le téléphone doit rester droit et bien fixé : la direction de marche est alors celle du buste, plus besoin de viser avec le téléphone.</p>
     <p class="hint">Déclinaison magnétique : environ +2° en France en 2026 (consulte la valeur exacte pour ton massif). La longueur de pas ne s'applique qu'aux prochains pas.</p>
     <button class="btn primary" id="sOk" type="button">Enregistrer</button>`);
   $("#sOk").onclick = () => {
     const sl = num($("#sStep").value), dc = num($("#sDecl").value);
     if (sl && sl > 0.2 && sl < 1.5) prefs.stepLen = sl;
     if (dc != null && Math.abs(dc) < 30) { S.decl = dc; prefs.decl = dc; }
+    prefs.carry = +$("#sCarry").value || 0; if (NATIVE && Android.setCarry) Android.setCarry(prefs.carry);
     S.name = $("#sName").value.trim() || S.name;
     store.set("ariane.prefs", prefs); save(); renderAll(); closeSheet(); toast("Réglages enregistrés");
   };
@@ -958,7 +965,7 @@ $("#black").onclick = () => $("#black").hidden = true;
   const cur = store.get("ariane.cur", null);
   if (!(cur && loadSurvey(cur))) { S = newSurvey(); L = freshLive(0); compute(); save(); }
   renderAll();
-  if (NATIVE) Android.ready();
+  if (NATIVE) { Android.ready(); if (Android.setCarry) Android.setCarry(prefs.carry || 0); }
   else startDemo();
 })();
 

@@ -52,6 +52,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private long lastRotPush = 0;
     // Baromètre lissé
     private double pressure = 0;
+    private long lastPressNs = 0;
+    // Tenue du téléphone : 0 = en main (haut vers l'avant), 1 = poitrine écran vers l'extérieur, 2 = poitrine écran vers soi
+    private static volatile int carry = 0;
     private long lastPressPush = 0;
     // Détection de pas de secours (accéléromètre)
     private double accAvg = 9.81, accSmooth = 9.81, lastPeakT = 0;
@@ -210,7 +213,11 @@ public class MainActivity extends Activity implements SensorEventListener {
             pushRot();
         } else if (t == Sensor.TYPE_PRESSURE) {
             double p = e.values[0];
-            pressure = pressure == 0 ? p : pressure * 0.85 + p * 0.15;
+            // Lissage temporel (constante ≈ 2 s) : la pression varie avec les courants d'air, la ventilation, les portes
+            double dtp = lastPressNs == 0 ? 0 : (e.timestamp - lastPressNs) / 1e9;
+            lastPressNs = e.timestamp;
+            double a = Math.min(1, dtp / 2.0);
+            pressure = pressure == 0 ? p : pressure + (p - pressure) * a;
             long now = System.currentTimeMillis();
             if (now - lastPressPush > 500) {
                 lastPressPush = now;
@@ -236,7 +243,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         float yx = R[1], yy = R[4], yz = R[7];
         float zx = -R[2], zy = -R[5], zz = -R[8];
         float vx, vy, vz;
-        if (Math.abs(yz) < 0.75f) { vx = yx; vy = yy; vz = yz; } else { vx = zx; vy = zy; vz = zz; }
+        if (carry == 1) { vx = -zx; vy = -zy; vz = -zz; }        // poitrine, écran vers l'extérieur : l'avant est le côté écran (+Z)
+        else if (carry == 2) { vx = zx; vy = zy; vz = zz; }      // poitrine, écran vers soi : l'avant est le dos (−Z)
+        else if (Math.abs(yz) < 0.75f) { vx = yx; vy = yy; vz = yz; } else { vx = zx; vy = zy; vz = zz; }
         double h = Math.toDegrees(Math.atan2(vx, vy));
         if (h < 0) h += 360;
         return new double[]{h, Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, vz))))};
@@ -311,6 +320,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(Intent.createChooser(i, "Partager la topo"));
             });
+        }
+
+        @JavascriptInterface
+        public void setCarry(int mode) {
+            carry = mode;
         }
 
         @JavascriptInterface
