@@ -504,13 +504,31 @@ function drawGrid(W, H) {
     if (i === 0 && plan) gridLine([x, 0], [x, H], COL["ax-y"], .75, 1.5);
     else gridLine([x, 0], [x, H], COL.grid, i % 5 === 0 ? .26 : .11, 1);
   }
-  for (let j = Math.ceil(v1 / step); j * step <= v2; j++) {
-    const y = toScreen([0, j * step])[1];
+  const vstep = plan ? step : niceStep(34 / view.k); // en coupe, lignes horizontales plus serrées pour lire la profondeur
+  for (let j = Math.ceil(v1 / vstep); j * vstep <= v2; j++) {
+    const y = toScreen([0, j * vstep])[1];
     if (j === 0) gridLine([0, y], [W, y], plan ? COL["ax-x"] : COL.grid, plan ? .75 : .5, 1.5);
     else gridLine([0, y], [W, y], COL.grid, j % 5 === 0 ? .26 : .11, 1);
   }
   cx.globalAlpha = 1;
   view.gridStep = step;
+  if (!plan) {
+    // Règle verticale (Z) sur le bord gauche : altitude par rapport à l'entrée
+    cx.font = "600 11px " + css("--sans"); cx.textAlign = "left"; cx.textBaseline = "middle";
+    gridLine([0, 0], [0, H], COL["ax-z"], .9, 4);
+    for (let j = Math.ceil(v1 / vstep); j * vstep <= v2; j++) {
+      const y = toScreen([0, j * vstep])[1];
+      if (y < 50 || y > H - 30) continue;
+      zLabel(j * vstep, 8, y, vstep);
+    }
+  }
+}
+/* Étiquette d'altitude relative (« +5 m », « 0 », « −10 m ») sur fond sombre */
+function zLabel(z, x, y, step) {
+  const t = z === 0 ? "0 m" : (z > 0 ? "+" : "−") + fmt(Math.abs(z), step < 1 ? 1 : 0) + " m";
+  const w = cx.measureText(t).width + 8;
+  cx.globalAlpha = .8; cx.fillStyle = "#101215"; cx.fillRect(x - 2, y - 8, w, 16);
+  cx.globalAlpha = 1; cx.fillStyle = z === 0 ? COL["ax-z"] : COL.muted; cx.fillText(t, x + 2, y);
 }
 function drawGrid3D() {
   // Plan horizontal au niveau de l'entrée (z = 0), qui s'estompe vers les bords
@@ -533,9 +551,16 @@ function drawGrid3D() {
   for (let y = c; y <= d + 1e-9; y += step) { const j = Math.round(y / step); if (j !== 0) line(a, y, b, y, COL.grid, j % 5 === 0 ? .32 : .14, 1); }
   line(a, 0, b, 0, COL["ax-x"], .85, 1.5);   // axe X (Est)
   line(0, c, 0, d, COL["ax-y"], .85, 1.5);   // axe Y (Nord)
-  // axe Z : court trait vertical à l'entrée
-  const o = toScreen(projENZ(0, 0, 0)), zt = toScreen(projENZ(0, 0, 2 * step));
-  gridLine(o, zt, COL["ax-z"], .7, 1.5);
+  // Axe Z gradué, vertical à l'entrée, couvrant toute la hauteur de la cavité
+  const zs = niceStep(Math.max(G.zmax - G.zmin, 4) / 5);
+  const z0 = Math.floor(Math.min(0, G.zmin) / zs) * zs, z1 = Math.ceil(Math.max(0, G.zmax) / zs) * zs;
+  gridLine(toScreen(projENZ(0, 0, z0)), toScreen(projENZ(0, 0, z1)), COL["ax-z"], .85, 1.5);
+  cx.font = "600 11px " + css("--sans"); cx.textAlign = "left"; cx.textBaseline = "middle";
+  for (let z = z0; z <= z1 + 1e-9; z += zs) {
+    const q = toScreen(projENZ(0, 0, z)), zz = Math.round(z / zs) * zs;
+    gridLine([q[0] - 5, q[1]], [q[0] + 5, q[1]], COL["ax-z"], .9, 1.5);
+    zLabel(zz, q[0] + 9, q[1], zs);
+  }
   cx.globalAlpha = 1;
   view.gridStep = step;
 }
