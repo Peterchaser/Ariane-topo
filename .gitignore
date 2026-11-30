@@ -5,3 +5,4 @@ build.log
 build/
 app/build/
 local.properties
+libs/

@@ -56,7 +56,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private int hwSteps = 0, accSteps = 0;
 
     private ValueCallback<Uri[]> fileCb;
-    private static final int REQ_FILE = 42;
+    private static final int REQ_FILE = 42, REQ_AR = 43;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -130,6 +130,17 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == REQ_AR) {
+            if (res == RESULT_OK && data != null) {
+                js(String.format(Locale.US, "A.onArShot(%.3f,%.1f,%.2f,%.3f,null)",
+                        data.getDoubleExtra(ArShotActivity.EXTRA_LEN, 0), data.getDoubleExtra(ArShotActivity.EXTRA_AZ, -1),
+                        data.getDoubleExtra(ArShotActivity.EXTRA_PITCH, 0), data.getDoubleExtra(ArShotActivity.EXTRA_SPREAD, 0)));
+            } else if (data != null && data.getStringExtra(ArShotActivity.EXTRA_ERROR) != null) {
+                String msg = data.getStringExtra(ArShotActivity.EXTRA_ERROR).replace("\\", "").replace("'", "’");
+                js("A.onArShot(null,0,0,0,'" + msg + "')");
+            }
+            return;
+        }
         if (req == REQ_FILE && fileCb != null) {
             Uri[] r = (res == RESULT_OK && data != null && data.getData() != null) ? new Uri[]{data.getData()} : null;
             fileCb.onReceiveValue(r);
@@ -260,6 +271,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(Intent.createChooser(i, "Partager la topo"));
             });
+        }
+
+        @JavascriptInterface
+        public void startArShot() {
+            runOnUiThread(() -> startActivityForResult(new Intent(MainActivity.this, ArShotActivity.class), REQ_AR));
         }
 
         @JavascriptInterface

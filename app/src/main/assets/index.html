@@ -119,7 +119,7 @@ tr.tap:active td{background:var(--line)}
   <div id="actions">
     <button id="station" type="button">STATION <span id="stNext">→ S1</span></button>
     <button class="act" id="aPause" type="button"><em>❚❚</em>Pause</button>
-    <button class="act" id="aManual" type="button"><em>◎</em>Visée<br>manuelle</button>
+    <button class="act" id="aManual" type="button"><em>◎</em>Visée<br>caméra</button>
     <button class="act" id="aDims" type="button"><em>⬚</em>Section<br>&amp; note</button>
     <button class="act" id="aMore" type="button"><em>⑂</em>Boucle<br>/ branche</button>
   </div>
@@ -257,7 +257,7 @@ function addStation(opts = {}) {
   const id = S.nextId++;
   const st = { id, name: String(id), note: "", lrud: null };
   S.stations.push(st);
-  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, manual: !!opts.manual, note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
+  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
   L = freshLive(id);
   vibrate(60); compute(); save(); renderAll();
   toast(`Station S${st.name} · ${fmt(p.len)} m · ${Math.round(norm360(p.az + S.decl))}°`);
@@ -330,7 +330,7 @@ function exportSurvex() {
   const n = safeName(S.name), out = [];
   out.push(`; ${S.name}`, `; Lever Ariane Topo (estime : podomètre + boussole + baromètre)`, `; Exporté le ${new Date().toLocaleString("fr-FR")}`, `*begin ${n}`, `*title "${S.name.replace(/"/g, "'")}"`);
   out.push(`*declination ${S.decl.toFixed(1)} degrees`, `*units tape metres`, `*entrance ${S.stations[0].name}`, `*fix ${S.stations[0].name} 0 0 0`, ``, `*data normal from to tape compass clino`);
-  rows().forEach(({ sh, p, from, to }) => out.push(`${from.name}\t${to.name}\t${p.len.toFixed(2)}\t${p.az.toFixed(1)}\t${p.clino.toFixed(1)}` + (sh.note || sh.manual ? `\t; ${sh.manual ? "visée manuelle " : ""}${sh.note || ""}` : "")));
+  rows().forEach(({ sh, p, from, to }) => out.push(`${from.name}\t${to.name}\t${p.len.toFixed(2)}\t${p.az.toFixed(1)}\t${p.clino.toFixed(1)}` + (sh.note || sh.manual ? `\t; ${sh.manual ? (sh.src === "caméra" ? "visée caméra " : "visée manuelle ") : ""}${sh.note || ""}` : "")));
   const withDims = S.stations.filter(s => s.lrud);
   if (withDims.length) { out.push(``, `*data passage station left right up down`); withDims.forEach(s => out.push(`${s.name}\t${s.lrud.map(v => v.toFixed(1)).join("\t")}`)); }
   S.stations.filter(s => s.note).forEach(s => out.push(`; ${s.name} : ${s.note}`));
@@ -650,15 +650,19 @@ let toastT;
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3200); }
 
 /* Visée manuelle : le téléphone sert de compas-clinomètre. */
-function sheetManual() {
-  let cap = null;
+function sheetManual(pre) {
+  // pre = résultat d'une visée caméra : { len, az, pitch, spread }
+  let cap = pre && pre.az >= 0 ? [pre.az, pre.pitch] : null;
+  const fromCam = !!pre;
   openSheet(`
-    <h2>Visée manuelle</h2>
-    <p class="hint">Pour une étroiture, un puits ou un passage où l'on ne marche pas. Vise la prochaine station avec le haut du téléphone (ou avec le dos, téléphone debout), puis capture le cap et la pente.</p>
+    <h2>Visée${fromCam ? " caméra" : ""}</h2>
+    ${fromCam ? `<p class="hint">Mesure caméra : <b>${fmt(pre.len, 2)} m</b>, pente ${pre.pitch > 0 ? "+" : ""}${fmt(pre.pitch, 0)}°, stabilité ±${fmt(pre.spread / 2, 2)} m. Vérifie puis ajoute la station.</p>`
+      : `<button class="btn primary" id="mCam" type="button">Mesurer avec la caméra</button>
+    <p class="hint" style="margin-top:8px">Depuis la station, vise la suivante au centre de l'écran : la caméra mesure la distance et la pente (jusqu'à 6 à 8 m environ). Ou remplis à la main ci-dessous, pour un puits ou une étroiture.</p>`}
     <div class="row"><div class="big" id="mCap">—<small>cap</small></div><div class="big" id="mPit">—<small>pente</small></div></div>
-    <button class="btn" id="mGrab" type="button">Capturer cap et pente</button>
+    <button class="btn" id="mGrab" type="button">${fromCam ? "Recapturer cap et pente à la boussole" : "Capturer cap et pente"}</button>
     <div class="row">
-      <div class="field"><label for="mLen">Longueur (m)</label><input id="mLen" inputmode="decimal" placeholder="ex. 4,5"></div>
+      <div class="field"><label for="mLen">Longueur (m)</label><input id="mLen" inputmode="decimal" placeholder="ex. 4,5" value="${fromCam ? fmt(pre.len, 2) : ""}"></div>
       <div class="field"><label for="mDz">Dénivelé (m, optionnel)</label><input id="mDz" inputmode="decimal" placeholder="calculé"></div>
     </div>
     <label class="check"><input type="checkbox" id="mBack"> Visée arrière (je vise la station d'où je viens)</label>
@@ -666,9 +670,13 @@ function sheetManual() {
     <button class="btn primary" id="mAdd" type="button">Ajouter la station S${S.nextId}</button>`,
     () => {
       const c = cap || (sens.head == null ? null : [sens.head, sens.pitch]);
-      $("#mCap").innerHTML = (c ? Math.round(norm360(c[0] + S.decl)) + "°" : "—") + `<small>cap ${cap ? "capturé" : "en direct"}</small>`;
-      $("#mPit").innerHTML = (c ? (c[1] > 0 ? "+" : "") + Math.round(c[1]) + "°" : "—") + `<small>pente ${cap ? "capturée" : "en direct"}</small>`;
+      $("#mCap").innerHTML = (c ? Math.round(norm360(c[0] + S.decl)) + "°" : "—") + `<small>cap ${cap ? (fromCam ? "mesuré" : "capturé") : "en direct"}</small>`;
+      $("#mPit").innerHTML = (c ? (c[1] > 0 ? "+" : "") + Math.round(c[1]) + "°" : "—") + `<small>pente ${cap ? (fromCam ? "mesurée" : "capturée") : "en direct"}</small>`;
     });
+  if ($("#mCam")) $("#mCam").onclick = () => {
+    if (NATIVE && Android.startArShot) { closeSheet(); Android.startArShot(); }
+    else { toast("Démo : mesure caméra simulée"); sheetManual({ len: 5.84, az: norm360((sens.head ?? 0) + 3), pitch: -7, spread: 0.06 }); }
+  };
   $("#mGrab").onclick = () => { if (sens.head == null) { toast("Boussole indisponible"); return; } cap = [sens.head, sens.pitch]; vibrate(40); sheetLive(); $("#mGrab").textContent = "Recapturer"; };
   $("#mAdd").onclick = () => {
     const len = num($("#mLen").value);
@@ -678,10 +686,18 @@ function sheetManual() {
     if ($("#mBack").checked) { az = norm360(az + 180); pit = -pit; }
     let dz = num($("#mDz").value), H;
     if (dz != null) { dz = Math.max(-len, Math.min(len, dz)); H = Math.sqrt(len * len - dz * dz); } else { dz = len * Math.sin(pit * D2R); H = len * Math.cos(pit * D2R); }
+    const note = $("#mNote")?.value || "";
     closeSheet();
-    addStation({ manual: true, vec: [H * Math.sin(az * D2R), H * Math.cos(az * D2R), dz], note: $("#mNote")?.value || "" });
+    addStation({ manual: true, src: fromCam ? "caméra" : "manuel", vec: [H * Math.sin(az * D2R), H * Math.cos(az * D2R), dz], note });
   };
 }
+/* Retour de l'écran de visée caméra (appli Android) */
+A.onArShot = (len, az, pitch, spread, err) => {
+  if (err) { toast(err); return; }
+  if (len == null) return;
+  if (az < 0) toast("Boussole indisponible pendant la mesure : capture le cap avant d'ajouter");
+  sheetManual({ len, az, pitch, spread });
+};
 
 /* Section (gauche/droite/haut/bas) et note de la station courante */
 function sheetStation(id) {
@@ -734,7 +750,7 @@ function sheetBranch() {
 /* Liste des visées */
 function sheetShots() {
   const r = rows();
-  const body = r.map(({ sh, p, from, to }) => `<tr class="tap" data-id="${sh.id}"><td>${esc(from.name)}→${esc(to.name)}${sh.manual ? '<span class="tag">manuel</span>' : ""}${sh.closure ? '<span class="tag">boucle</span>' : ""}${sh.corr ? '<span class="tag">compensé</span>' : ""}</td><td>${fmt(p.len, 2)}</td><td>${fmt(norm360(p.az + S.decl), 0)}</td><td>${p.clino > 0 ? "+" : ""}${fmt(p.clino, 0)}</td></tr>`).join("");
+  const body = r.map(({ sh, p, from, to }) => `<tr class="tap" data-id="${sh.id}"><td>${esc(from.name)}→${esc(to.name)}${sh.manual ? `<span class="tag">${sh.src === "caméra" ? "caméra" : "manuel"}</span>` : ""}${sh.closure ? '<span class="tag">boucle</span>' : ""}${sh.corr ? '<span class="tag">compensé</span>' : ""}</td><td>${fmt(p.len, 2)}</td><td>${fmt(norm360(p.az + S.decl), 0)}</td><td>${p.clino > 0 ? "+" : ""}${fmt(p.clino, 0)}</td></tr>`).join("");
   openSheet(`<h2>Visées</h2><p class="hint">Valeurs mesurées, avant compensation. Touche une ligne pour la corriger.</p>
     <table><thead><tr><th>De→À</th><th>Long. m</th><th>Cap °</th><th>Pente °</th></tr></thead><tbody>${body || '<tr><td colspan="4">Aucune visée pour l\'instant.</td></tr>'}</tbody></table>`);
   $("#sheet tbody").onclick = e => { const tr = e.target.closest("tr[data-id]"); if (tr) sheetEditShot(tr.dataset.id); };
@@ -862,7 +878,7 @@ function sheetMenu() {
 /* ---------- Boutons ---------- */
 $("#station").onclick = () => addStation();
 $("#aPause").onclick = () => { L.paused = !L.paused; save(); renderLive(); toast(L.paused ? "Pause : les pas ne sont plus comptés" : "Lever repris"); };
-$("#aManual").onclick = sheetManual;
+$("#aManual").onclick = () => sheetManual();
 $("#aDims").onclick = () => sheetStation(L.from);
 $("#aMore").onclick = sheetBranch;
 $("#menuBtn").onclick = sheetMenu;
