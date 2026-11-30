@@ -295,24 +295,48 @@ function closeOn(id) {
   if (id === L.from) { toast("Choisis une autre station que celle de départ"); return; }
   const path = findPath(id, L.from);
   const vec = [L.x, L.y, L.z];
-  const sh = { id: "f" + Date.now().toString(36), from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: L.steps, manual: false, closure: true, note: "Fermeture", track: L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() };
   const pa = G.pos[L.from], pb = G.pos[id];
   const err = [pa[0] + vec[0] - pb[0], pa[1] + vec[1] - pb[1], pa[2] + vec[2] - pb[2]];
-  S.shots.push(sh);
-  let msg;
-  if (path) {
-    const loop = path.concat([[sh, 1]]);
-    const lens = loop.map(([s]) => { const v = shotVec(s); return Math.hypot(v[0], v[1], v[2]); });
-    const tot = lens.reduce((a, b) => a + b, 0) || 1;
-    loop.forEach(([s, dir], i) => {
-      const f = lens[i] / tot, c = s.corr || [0, 0, 0];
-      s.corr = [c[0] - dir * err[0] * f, c[1] - dir * err[1] * f, c[2] - dir * err[2] * f];
-      if (s !== sh) s.corrBy = sh.id;
-    });
-    const e = Math.hypot(...err);
-    msg = `Boucle fermée sur S${stationById(id).name} · écart ${fmt(e, 1)} m (${fmt(100 * e / tot, 1)} %) compensé`;
-  } else msg = "Visée de jonction ajoutée";
-  L = freshLive(id); vibrate(120); compute(); save(); renderAll(); closeSheet(); toast(msg);
+  const e = Math.hypot(...err), eh = Math.hypot(err[0], err[1]);
+  let tot = Math.hypot(...vec);
+  if (path) path.forEach(([s2]) => { const v = shotVec(s2); tot += Math.hypot(v[0], v[1], v[2]); });
+  const pct = 100 * e / (tot || 1);
+  const last = S.shots.length ? S.shots[S.shots.length - 1].t : null;
+  const idleMin = last ? (Date.now() - last) / 60000 : 0;
+  // Avertissements : écart énorme, ou longue attente depuis la dernière station (le baromètre a pu dériver)
+  const warns = [];
+  if (pct > 15) warns.push(`L'écart est très grand (${fmt(pct, 0)} % de la boucle). Es-tu bien sur la station S${esc(stationById(id).name)} ?`);
+  if (Math.abs(err[2]) > 3) warns.push(`L'écart vertical est de ${fmt(Math.abs(err[2]), 1)} m. Le baromètre dérive avec le temps et la météo${idleMin > 10 ? ` (dernière station il y a ${Math.round(idleMin)} min)` : ""}.`);
+  openSheet(`
+    <h2>Fermer sur S${esc(stationById(id).name)}</h2>
+    <div class="row"><div class="big">${fmt(e, 1)} m<small>écart total</small></div><div class="big">${fmt(pct, 1)} %<small>de ${fmt(tot, 0)} m</small></div></div>
+    <p class="hint">Horizontal ${fmt(eh, 1)} m · vertical ${err[2] >= 0 ? "+" : "−"}${fmt(Math.abs(err[2]), 1)} m. ${path ? "Compenser répartit cet écart sur toutes les visées de la boucle." : "Ces stations ne sont pas reliées : la visée sera une simple jonction."}</p>
+    ${warns.map(w => `<p class="hint" style="color:var(--warn)">${w}</p>`).join("")}
+    ${path ? `<button class="btn primary" id="cfAll" type="button">Compenser la boucle</button>
+    <button class="btn" id="cfH" type="button">Compenser seulement à l'horizontale</button>` : ""}
+    <button class="btn" id="cfNone" type="button">Relier sans compenser</button>
+    <button class="btn" id="cfCancel" type="button">Annuler</button>`);
+  const apply = mode => {
+    const sh = { id: "f" + Date.now().toString(36), from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: L.steps, manual: false, closure: true, note: "Fermeture", track: L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() };
+    S.shots.push(sh);
+    let msg = "Visée de jonction ajoutée, sans compensation";
+    if (path && mode !== "none") {
+      const ev = mode === "h" ? [err[0], err[1], 0] : err;
+      const loop = path.concat([[sh, 1]]);
+      const lens = loop.map(([s2]) => { const v = shotVec(s2); return Math.hypot(v[0], v[1], v[2]); });
+      const T = lens.reduce((a, b) => a + b, 0) || 1;
+      loop.forEach(([s2, dir], i) => {
+        const f = lens[i] / T, c = s2.corr || [0, 0, 0];
+        s2.corr = [c[0] - dir * ev[0] * f, c[1] - dir * ev[1] * f, c[2] - dir * ev[2] * f];
+        if (s2 !== sh) s2.corrBy = sh.id;
+      });
+      msg = `Boucle fermée sur S${stationById(id).name} · écart ${fmt(e, 1)} m (${fmt(pct, 1)} %) compensé${mode === "h" ? " à l'horizontale" : ""}`;
+    }
+    L = freshLive(id); vibrate(120); compute(); save(); renderAll(); closeSheet(); toast(msg);
+  };
+  if (path) { $("#cfAll").onclick = () => apply("all"); $("#cfH").onclick = () => apply("h"); }
+  $("#cfNone").onclick = () => apply("none");
+  $("#cfCancel").onclick = closeSheet;
 }
 
 /* ---------- Sauvegarde ---------- */
