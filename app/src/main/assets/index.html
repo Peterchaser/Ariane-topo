@@ -10,6 +10,7 @@
   --bg:#14161a; --panel:#1d2026; --line:#2c3038; --fg:#eceae4; --muted:#9a9ca3;
   --amber:#f2b84b; --amber-ink:#1a1407; --rock:#6f7480; --ok:#6cc68a; --warn:#f0a03c; --bad:#ef6b5b;
   --wall:rgba(242,184,75,.16); --track:rgba(150,170,210,.55);
+  --grid:rgb(150,160,180); --ax-x:#ff3352; --ax-y:#8bdc00; --ax-z:#2890ff;
   --sans:"Roboto","Noto Sans",system-ui,sans-serif; --mono:"Roboto Mono","Droid Sans Mono",monospace;
   color-scheme:dark;
 }
@@ -398,12 +399,15 @@ const cv = $("#cv"), cx = cv.getContext("2d");
 const view = { mode: "plan", follow: true, k: 20, u0: 0, v0: 0, yaw: -30 * D2R, tilt: 25 * D2R };
 function trueXY(x, y) { const d = S.decl * D2R; return [x * Math.cos(d) + y * Math.sin(d), -x * Math.sin(d) + y * Math.cos(d)]; }
 function proj(P, extV) {
-  const [e, n] = trueXY(P[0], P[1]), z = P[2];
-  if (view.mode === "plan") return [e, n, 0];
-  if (view.mode === "coupe") return [extV, z, 0];
+  const [e, n] = trueXY(P[0], P[1]);
+  return view.mode === "coupe" ? [extV, P[2], 0] : projENZ(e, n, P[2]);
+}
+/* Projection d'un point (ou d'une direction) en coordonnées vraies Est / Nord / Haut */
+function projENZ(e, n, z, dir) {
+  if (view.mode !== "3d") return [e, n, dir ? -z : 0];
   const ca = Math.cos(view.yaw), sa = Math.sin(view.yaw), x1 = e * ca - n * sa, y1 = e * sa + n * ca;
   const cb = Math.cos(view.tilt), sb = Math.sin(view.tilt);
-  return [x1, z * cb - y1 * sb, y1 * cb + z * sb];
+  return [x1, z * cb + y1 * sb, y1 * cb - z * sb]; // caméra au-dessus du plan quand tilt > 0
 }
 function toScreen(uv) { const W = cv.clientWidth, H = cv.clientHeight; return [W / 2 + (uv[0] - view.u0) * view.k, H / 2 - (uv[1] - view.v0) * view.k]; }
 function lrudN(sh) { const v = shotVec(sh), h = Math.hypot(v[0], v[1]) || 1; return [-v[1] / h, v[0] / h]; }
@@ -430,7 +434,7 @@ function draw() {
   if (!S) return;
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
-  if (!COL.amber) ["--amber", "--fg", "--muted", "--line", "--wall", "--track", "--rock", "--ok"].forEach(k => COL[k.slice(2)] = css(k));
+  if (!COL.amber) ["--amber", "--fg", "--muted", "--line", "--wall", "--track", "--rock", "--ok", "--grid", "--ax-x", "--ax-y", "--ax-z"].forEach(k => COL[k.slice(2)] = css(k));
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
   if (view.follow) fitView();
   drawGrid(W, H);
@@ -486,37 +490,93 @@ function draw() {
   }
   drawOverlay(W, H);
 }
+const niceStep = target => { for (const s of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) if (s >= target) return s; return 1000; };
+/* Grille de fond façon logiciel 3D : lignes fines, une ligne forte toutes les 5,
+   axes colorés passant par l'entrée (X rouge = Est, Y vert = Nord). */
+function gridLine(p1, p2, color, alpha, width) { cx.globalAlpha = alpha; cx.strokeStyle = color; cx.lineWidth = width; cx.beginPath(); cx.moveTo(p1[0], p1[1]); cx.lineTo(p2[0], p2[1]); cx.stroke(); }
 function drawGrid(W, H) {
-  // pas de grille « rond » : 1, 2, 5, 10, 20, 50 m...
-  const target = 70 / view.k; let step = 1;
-  for (const s of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) { step = s; if (s >= target) break; }
-  if (view.mode === "3d") return;
-  cx.strokeStyle = COL.line; cx.lineWidth = 1;
+  if (view.mode === "3d") { drawGrid3D(); return; }
+  const step = niceStep(70 / view.k);
   const u1 = view.u0 - W / 2 / view.k, u2 = view.u0 + W / 2 / view.k, v1 = view.v0 - H / 2 / view.k, v2 = view.v0 + H / 2 / view.k;
-  cx.beginPath();
-  for (let u = Math.ceil(u1 / step) * step; u <= u2; u += step) { const x = toScreen([u, 0])[0]; cx.moveTo(x, 0); cx.lineTo(x, H); }
-  for (let v = Math.ceil(v1 / step) * step; v <= v2; v += step) { const y = toScreen([0, v])[1]; cx.moveTo(0, y); cx.lineTo(W, y); }
-  cx.stroke();
+  const plan = view.mode === "plan";
+  for (let i = Math.ceil(u1 / step); i * step <= u2; i++) {
+    const x = toScreen([i * step, 0])[0];
+    if (i === 0 && plan) gridLine([x, 0], [x, H], COL["ax-y"], .75, 1.5);
+    else gridLine([x, 0], [x, H], COL.grid, i % 5 === 0 ? .26 : .11, 1);
+  }
+  for (let j = Math.ceil(v1 / step); j * step <= v2; j++) {
+    const y = toScreen([0, j * step])[1];
+    if (j === 0) gridLine([0, y], [W, y], plan ? COL["ax-x"] : COL.grid, plan ? .75 : .5, 1.5);
+    else gridLine([0, y], [W, y], COL.grid, j % 5 === 0 ? .26 : .11, 1);
+  }
+  cx.globalAlpha = 1;
   view.gridStep = step;
+}
+function drawGrid3D() {
+  // Plan horizontal au niveau de l'entrée (z = 0), qui s'estompe vers les bords
+  let a = 0, b = 0, c = 0, d = 0;
+  for (const id in G.pos) { const [e, n] = trueXY(G.pos[id][0], G.pos[id][1]); a = Math.min(a, e); b = Math.max(b, e); c = Math.min(c, n); d = Math.max(d, n); }
+  const step = niceStep(Math.max(b - a, d - c, 10) / 10), m = 4 * step;
+  a = Math.floor((a - m) / step) * step; b = Math.ceil((b + m) / step) * step; c = Math.floor((c - m) / step) * step; d = Math.ceil((d + m) / step) * step;
+  const ce = (a + b) / 2, cn = (c + d) / 2, R = Math.max(b - a, d - c) * 0.62;
+  const P3 = (e, n) => toScreen(projENZ(e, n, 0));
+  const line = (e1, n1, e2, n2, color, base, width) => {
+    const N = 24;
+    for (let i = 0; i < N; i++) {
+      const t0 = i / N, t1 = (i + 1) / N, em = e1 + (e2 - e1) * (t0 + t1) / 2, nm = n1 + (n2 - n1) * (t0 + t1) / 2;
+      const f = Math.max(0, 1 - Math.hypot(em - ce, nm - cn) / R);
+      if (f <= 0) continue;
+      gridLine(P3(e1 + (e2 - e1) * t0, n1 + (n2 - n1) * t0), P3(e1 + (e2 - e1) * t1, n1 + (n2 - n1) * t1), color, base * Math.pow(f, 0.8), width);
+    }
+  };
+  for (let x = a; x <= b + 1e-9; x += step) { const i = Math.round(x / step); if (i !== 0) line(x, c, x, d, COL.grid, i % 5 === 0 ? .32 : .14, 1); }
+  for (let y = c; y <= d + 1e-9; y += step) { const j = Math.round(y / step); if (j !== 0) line(a, y, b, y, COL.grid, j % 5 === 0 ? .32 : .14, 1); }
+  line(a, 0, b, 0, COL["ax-x"], .85, 1.5);   // axe X (Est)
+  line(0, c, 0, d, COL["ax-y"], .85, 1.5);   // axe Y (Nord)
+  // axe Z : court trait vertical à l'entrée
+  const o = toScreen(projENZ(0, 0, 0)), zt = toScreen(projENZ(0, 0, 2 * step));
+  gridLine(o, zt, COL["ax-z"], .7, 1.5);
+  cx.globalAlpha = 1;
+  view.gridStep = step;
+}
+/* Repère X / Y / Z dans le coin, qui tourne avec la vue */
+function drawGizmo(W) {
+  const c = [W - 42, 82], len = 25;
+  const axes = view.mode === "coupe"
+    ? [["Z", COL["ax-z"], [0, 1, 0]], ["", COL.grid, [1, 0, 0]]]
+    : [["X", COL["ax-x"], projENZ(1, 0, 0, true)], ["Y", COL["ax-y"], projENZ(0, 1, 0, true)], ["Z", COL["ax-z"], projENZ(0, 0, 1, true)]];
+  const items = [];
+  axes.forEach(([n, col, v]) => { items.push({ n, col, v, pos: true }); if (n) items.push({ n, col, v: [-v[0], -v[1], -v[2]], pos: false }); });
+  items.sort((p, q) => q.v[2] - p.v[2]); // le plus éloigné d'abord
+  cx.globalAlpha = .55; cx.fillStyle = "#101215"; cx.beginPath(); cx.arc(c[0], c[1], len + 12, 0, 7); cx.fill(); cx.globalAlpha = 1;
+  cx.font = "700 10px " + css("--sans"); cx.textAlign = "center"; cx.textBaseline = "middle";
+  items.forEach(it => {
+    const x = c[0] + it.v[0] * len, y = c[1] - it.v[1] * len;
+    if (it.pos) {
+      gridLine(c, [x, y], it.col, 1, 2);
+      cx.globalAlpha = 1; cx.fillStyle = it.col; cx.beginPath(); cx.arc(x, y, it.n ? 7.5 : 3, 0, 7); cx.fill();
+      if (it.n) { cx.fillStyle = "#101215"; cx.fillText(it.n, x, y + 0.5); }
+    } else {
+      cx.globalAlpha = .4; cx.fillStyle = it.col; cx.beginPath(); cx.arc(x, y, 5.5, 0, 7); cx.fill();
+    }
+  });
+  cx.globalAlpha = 1; cx.fillStyle = COL.muted; cx.font = "10px " + css("--sans");
+  cx.fillText(view.mode === "coupe" ? "Z = hauteur" : "X = Est · Y = Nord", c[0], c[1] + len + 22);
+  cx.textAlign = "left";
 }
 function drawOverlay(W, H) {
   // échelle
   const step = view.gridStep || 10, px = step * view.k;
-  cx.fillStyle = COL.muted; cx.strokeStyle = COL.muted; cx.lineWidth = 2; cx.font = "11px " + css("--sans");
+  cx.fillStyle = COL.muted; cx.strokeStyle = COL.muted; cx.lineWidth = 2; cx.font = "11px " + css("--sans"); cx.textBaseline = "middle";
   if (view.mode !== "3d") {
     cx.beginPath(); cx.moveTo(12, H - 14); cx.lineTo(12 + px, H - 14); cx.moveTo(12, H - 18); cx.lineTo(12, H - 10); cx.moveTo(12 + px, H - 18); cx.lineTo(12 + px, H - 10); cx.stroke();
     cx.fillText(fmt(step, step < 1 ? 1 : 0) + " m", 16 + px, H - 14);
   }
-  // nord / légende
-  if (view.mode === "plan") {
-    const x = W - 24, y = H - 30;
-    cx.fillStyle = COL.fg; cx.beginPath(); cx.moveTo(x, y - 14); cx.lineTo(x - 6, y + 6); cx.lineTo(x, y + 2); cx.lineTo(x + 6, y + 6); cx.closePath(); cx.fill();
-    cx.fillStyle = COL.muted; cx.textAlign = "center"; cx.fillText("N", x, y - 22); cx.textAlign = "left";
-  } else if (view.mode === "coupe") {
-    cx.textAlign = "right"; cx.fillText("coupe développée · altitude relative", W - 10, H - 14); cx.textAlign = "left";
-  } else {
-    cx.textAlign = "right"; cx.fillText("glisser pour tourner", W - 10, H - 14); cx.textAlign = "left";
-  }
+  cx.textAlign = "right";
+  if (view.mode === "coupe") cx.fillText("coupe développée · altitude relative", W - 10, H - 14);
+  else if (view.mode === "3d") cx.fillText("carreau " + fmt(step, step < 1 ? 1 : 0) + " m · glisser pour tourner", W - 10, H - 14);
+  cx.textAlign = "left";
+  drawGizmo(W);
 }
 function drawWalls() {
   const polys = [];
