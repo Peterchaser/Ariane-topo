@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Ariane Topo</title>
+<style>
+/* Écran unique : en-tête d'état, mesures en direct, vue (plan / coupe / 3D), commandes larges utilisables avec des gants. */
+:root{
+  --bg:#14161a; --panel:#1d2026; --line:#2c3038; --fg:#eceae4; --muted:#9a9ca3;
+  --amber:#f2b84b; --amber-ink:#1a1407; --rock:#6f7480; --ok:#6cc68a; --warn:#f0a03c; --bad:#ef6b5b;
+  --wall:rgba(242,184,75,.16); --track:rgba(150,170,210,.55);
+  --sans:"Roboto","Noto Sans",system-ui,sans-serif; --mono:"Roboto Mono","Droid Sans Mono",monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:15px/1.35 var(--sans);overflow:hidden;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+input,textarea,select{font:inherit;color:var(--fg);background:#111317;border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+input:focus,textarea:focus{outline:2px solid var(--amber);outline-offset:0}
+#app{display:flex;flex-direction:column;height:100%;padding:env(safe-area-inset-top) max(10px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(10px,env(safe-area-inset-left))}
+
+header{display:flex;align-items:center;gap:8px;padding:8px 2px 6px}
+#title{flex:1;min-width:0;text-align:left;font-weight:600;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#title small{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+.chips{display:flex;gap:4px;flex-shrink:0}
+.chip{font-size:10px;letter-spacing:.03em;text-transform:uppercase;padding:3px 6px;border-radius:999px;border:1px solid var(--line);color:var(--muted);display:flex;align-items:center;gap:5px}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--rock);display:block}
+.chip.ok i{background:var(--ok)} .chip.warn i{background:var(--warn)} .chip.bad i{background:var(--bad)}
+.iconbtn{width:42px;height:42px;border-radius:12px;background:var(--panel);display:grid;place-items:center;font-size:20px}
+
+#live{display:grid;grid-template-columns:1.15fr 1fr 1fr 1fr;gap:1px;background:var(--line);border-radius:14px;overflow:hidden}
+#live>div{background:var(--panel);padding:8px 9px 7px}
+#live label{display:block;font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+#live b{display:block;font:600 22px/1.15 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+#live b small{font-size:13px;font-weight:400;color:var(--muted)}
+#live .from b{color:var(--amber)}
+
+#viewwrap{position:relative;flex:1;min-height:120px;margin:8px 0;border-radius:14px;overflow:hidden;background:#101215;border:1px solid var(--line)}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+.tabs{position:absolute;top:8px;left:8px;display:flex;background:rgba(20,22,26,.85);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tabs button{padding:7px 12px;font-size:13px;color:var(--muted)}
+.tabs button.on{background:var(--amber);color:var(--amber-ink);font-weight:600}
+#fit{position:absolute;top:8px;right:8px;padding:7px 11px;font-size:13px;border-radius:10px;background:rgba(20,22,26,.85);border:1px solid var(--line)}
+#fit[hidden]{display:none}
+#paused{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:var(--warn);color:#1a1205;font-weight:700;padding:6px 14px;border-radius:999px;font-size:13px}
+
+#actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding-bottom:8px}
+#station{grid-column:1/-1;height:76px;border-radius:18px;background:var(--amber);color:var(--amber-ink);font-weight:800;font-size:24px;letter-spacing:.06em;display:flex;align-items:center;justify-content:center;gap:12px;box-shadow:0 2px 0 #a87a22 inset}
+#station:active{transform:translateY(1px);filter:brightness(.92)}
+#station span{font:600 14px var(--sans);letter-spacing:0;opacity:.75}
+.act{height:58px;border-radius:14px;background:var(--panel);border:1px solid var(--line);font-size:12.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;line-height:1.1}
+.act em{font-style:normal;font-size:19px}
+.act.on{border-color:var(--warn);color:var(--warn)}
+.act:active{background:var(--line)}
+
+#backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;background:var(--panel);border-radius:20px 20px 0 0;border-top:1px solid var(--line);max-height:88%;overflow-y:auto;padding:14px max(16px,env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));user-select:text}
+#sheet h2{margin:2px 0 4px;font-size:19px}
+#sheet p.hint{margin:0 0 12px;color:var(--muted);font-size:13.5px}
+#sheet .grip{width:40px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 10px}
+.field{margin:10px 0}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;letter-spacing:.03em}
+.row{display:flex;gap:8px}
+.row>*{flex:1;min-width:0}
+.btn{display:block;width:100%;padding:14px;border-radius:12px;background:#2a2e36;font-weight:600;text-align:center;margin-top:8px}
+.btn.primary{background:var(--amber);color:var(--amber-ink)}
+.btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+.menu button{display:flex;align-items:center;gap:12px;width:100%;padding:13px 4px;border-bottom:1px solid var(--line);text-align:left;font-size:16px}
+.menu button em{font-style:normal;width:26px;text-align:center;font-size:18px}
+.menu button span{flex:1}
+.menu button small{color:var(--muted);font-size:12px}
+.big{font:600 34px/1.1 var(--mono);font-variant-numeric:tabular-nums;text-align:center;margin:6px 0}
+.big small{display:block;font:400 12px var(--sans);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);text-align:right;padding:6px 4px;font-weight:500}
+th:first-child,td:first-child{text-align:left}
+td{padding:10px 4px;border-top:1px solid var(--line);text-align:right;font-family:var(--mono)}
+tr.tap:active td{background:var(--line)}
+.tag{font:500 10px var(--sans);padding:2px 5px;border-radius:5px;background:var(--line);color:var(--muted);margin-left:4px;vertical-align:middle}
+.check{display:flex;align-items:center;gap:10px;margin:10px 0}
+.check input{width:22px;height:22px}
+#toast{position:fixed;left:50%;top:calc(130px + env(safe-area-inset-top));transform:translateX(-50%);background:#f4f1e8;color:#15161a;padding:10px 16px;border-radius:12px;font-weight:600;font-size:14px;z-index:30;max-width:90%;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+#black{position:fixed;inset:0;background:#000;z-index:40;display:flex;align-items:flex-end;justify-content:center;padding-bottom:40px;color:#333;font-size:13px}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <button id="title" type="button"><span id="tname">Topo</span><small id="tsub">0 visée</small></button>
+    <div class="chips">
+      <div class="chip" id="cMag" title="Boussole"><i></i>Cap</div>
+      <div class="chip" id="cBaro" title="Baromètre"><i></i>Baro</div>
+      <div class="chip" id="cStep" title="Podomètre"><i></i>Pas</div>
+    </div>
+    <button class="iconbtn" id="menuBtn" type="button" aria-label="Menu">☰</button>
+  </header>
+
+  <section id="live">
+    <div class="from"><label>Depuis</label><b id="lFrom">S0</b></div>
+    <div><label>Distance</label><b id="lDist">0,0<small> m</small></b></div>
+    <div><label>Cap</label><b id="lHead">—</b></div>
+    <div><label>Dénivelé</label><b id="lDz">—</b></div>
+  </section>
+
+  <div id="viewwrap">
+    <canvas id="cv"></canvas>
+    <div class="tabs" id="tabs">
+      <button type="button" data-v="plan" class="on">Plan</button>
+      <button type="button" data-v="coupe">Coupe</button>
+      <button type="button" data-v="3d">3D</button>
+    </div>
+    <button id="fit" type="button" hidden>Recentrer</button>
+    <div id="paused" hidden>EN PAUSE · pas ignorés</div>
+  </div>
+
+  <div id="actions">
+    <button id="station" type="button">STATION <span id="stNext">→ S1</span></button>
+    <button class="act" id="aPause" type="button"><em>⏸</em>Pause</button>
+    <button class="act" id="aManual" type="button"><em>◎</em>Visée<br>manuelle</button>
+    <button class="act" id="aDims" type="button"><em>⬚</em>Section<br>&amp; note</button>
+    <button class="act" id="aMore" type="button"><em>⑂</em>Boucle<br>/ branche</button>
+  </div>
+</div>
+
+<div id="backdrop" hidden></div>
+<div id="sheet" hidden></div>
+<div id="toast" hidden></div>
+<div id="black" hidden>Écran noir · touche pour revenir · volume − = station</div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+
+<script>
+"use strict";
+/* ============================================================
+   Ariane Topo : lever de topographie souterraine à l'estime.
+   Repère interne : X = Est magnétique, Y = Nord magnétique, Z = haut (m).
+   La déclinaison est appliquée uniquement à l'affichage et dans les exports.
+   ============================================================ */
+const $ = s => document.querySelector(s);
+const NATIVE = typeof window.Android !== "undefined";
+const D2R = Math.PI / 180;
+const fmt = (n, d = 1) => (n < 0 && Math.abs(n) < 0.5 * Math.pow(10, -d) ? 0 : n).toFixed(d).replace(".", ",");
+const num = s => { const v = parseFloat(String(s).replace(",", ".").trim()); return isFinite(v) ? v : null; };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const norm360 = a => ((a % 360) + 360) % 360;
+
+/* ---------- Stockage ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+const prefs = Object.assign({ stepLen: 0.7, decl: 2.0 }, store.get("ariane.prefs", {}));
+
+function newSurvey(name) {
+  const d = new Date();
+  return {
+    id: "t" + Date.now().toString(36),
+    name: name || "Topo du " + d.toLocaleDateString("fr-FR"),
+    created: d.toISOString(),
+    decl: prefs.decl,
+    stations: [{ id: 0, name: "0", note: "Entrée", lrud: null }],
+    shots: [],
+    nextId: 1
+  };
+}
+let S = null;      // topo en cours
+let L = null;      // état du lever en direct
+function freshLive(from) { return { from, x: 0, y: 0, z: 0, steps: 0, track: [[0, 0, 0]], altRef: sens.alt, paused: L ? L.paused : false }; }
+
+/* ---------- Capteurs ---------- */
+const sens = { head: null, pitch: 0, headAcc: -1, magAcc: -1, alt: null, caps: { step: !NATIVE ? false : null, rot: null, baro: null }, stepSeen: false };
+let calib = null; // étalonnage du pas en cours
+
+const A = window.A = {
+  onCaps(step, rot, baro) { sens.caps = { step, rot, baro }; updateChips(); },
+  onRot(h, p, acc, magAcc) { sens.head = h; sens.pitch = p; sens.headAcc = acc; sens.magAcc = magAcc; scheduleLive(); },
+  onPress(hPa) {
+    const alt = 44330 * (1 - Math.pow(hPa / 1013.25, 1 / 5.255));
+    if (sens.alt == null && L && L.altRef == null) L.altRef = alt;
+    sens.alt = alt;
+    if (L && L.altRef != null) L.z = alt - L.altRef;
+    scheduleLive();
+  },
+  onStep(n) {
+    sens.stepSeen = true;
+    if (calib && calib.running) { calib.steps += n; renderCalib(); return; }
+    if (!L || L.paused || sens.head == null) return;
+    const sl = prefs.stepLen, h = sens.head * D2R;
+    for (let i = 0; i < n; i++) { L.x += sl * Math.sin(h); L.y += sl * Math.cos(h); L.steps++; }
+    L.track.push([L.x, L.y, L.z]);
+    scheduleLive(); saveSoon();
+  },
+  back() {
+    if (!$("#black").hidden) { $("#black").hidden = true; return; }
+    if (!$("#sheet").hidden) { closeSheet(); return; }
+    if (A._backT && Date.now() - A._backT < 2000) { if (NATIVE) Android.exitApp(); return; }
+    A._backT = Date.now(); toast("Appuie encore sur Retour pour quitter");
+  },
+  hwStation() { if ($("#sheet").hidden) addStation(); }
+};
+function vibrate(ms) { if (NATIVE) Android.vibrate(ms); else if (navigator.vibrate) navigator.vibrate(ms); }
+
+/* ---------- Géométrie ---------- */
+function shotVec(s) { const c = s.corr || [0, 0, 0]; return [s.dx + c[0], s.dy + c[1], s.dz + c[2]]; }
+function shotPolar(dx, dy, dz) {
+  const H = Math.hypot(dx, dy);
+  return { len: Math.hypot(H, dz), H, az: norm360(Math.atan2(dx, dy) / D2R), clino: Math.atan2(dz, H) / D2R };
+}
+function stationById(id) { return S.stations.find(s => s.id === id); }
+function label(id) { const s = stationById(id); return s ? "S" + s.name : "?"; }
+
+let G = null; // cache : positions, coordonnée développée
+function compute() {
+  const pos = {}, ext = {}, adj = {};
+  S.stations.forEach(s => adj[s.id] = []);
+  S.shots.forEach(sh => { if (adj[sh.from] && adj[sh.to]) { adj[sh.from].push([sh, 1]); adj[sh.to].push([sh, -1]); } });
+  const root = S.stations[0].id; pos[root] = [0, 0, 0]; ext[root] = 0;
+  const q = [root];
+  while (q.length) {
+    const a = q.shift();
+    for (const [sh, dir] of adj[a]) {
+      const b = dir === 1 ? sh.to : sh.from;
+      if (pos[b]) continue;
+      const v = shotVec(sh);
+      pos[b] = [pos[a][0] + dir * v[0], pos[a][1] + dir * v[1], pos[a][2] + dir * v[2]];
+      ext[b] = ext[a] + Math.hypot(v[0], v[1]);
+      q.push(b);
+    }
+  }
+  let total = 0; S.shots.forEach(sh => { const v = shotVec(sh); total += Math.hypot(v[0], v[1], v[2]); });
+  let zmin = 0, zmax = 0; Object.values(pos).forEach(p => { zmin = Math.min(zmin, p[2]); zmax = Math.max(zmax, p[2]); });
+  G = { pos, ext, adj, total, zmin, zmax };
+}
+function livePos() { const p = G.pos[L.from] || [0, 0, 0]; return [p[0] + L.x, p[1] + L.y, p[2] + L.z]; }
+
+/* Chemin (liste de [visée, sens]) entre deux stations dans le graphe, sans la visée exclue. */
+function findPath(a, b) {
+  const prev = {}; prev[a] = null; const q = [a];
+  while (q.length) {
+    const u = q.shift(); if (u === b) break;
+    for (const [sh, dir] of G.adj[u]) { const v = dir === 1 ? sh.to : sh.from; if (!(v in prev)) { prev[v] = [u, sh, dir]; q.push(v); } }
+  }
+  if (!(b in prev)) return null;
+  const path = []; let c = b;
+  while (prev[c]) { const [u, sh, dir] = prev[c]; path.unshift([sh, dir]); c = u; }
+  return path;
+}
+
+/* ---------- Actions du lever ---------- */
+function addStation(opts = {}) {
+  const vec = opts.vec || [L.x, L.y, L.z];
+  const p = shotPolar(...vec);
+  if (!opts.manual && p.len < 0.3 && !opts.force) { toast("Moins de 30 cm depuis S" + stationById(L.from).name + " : avance un peu ou fais une visée manuelle"); return; }
+  const id = S.nextId++;
+  const st = { id, name: String(id), note: "", lrud: null };
+  S.stations.push(st);
+  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, manual: !!opts.manual, note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
+  L = freshLive(id);
+  vibrate(60); compute(); save(); renderAll();
+  toast(`Station S${st.name} · ${fmt(p.len)} m · ${Math.round(norm360(p.az + S.decl))}°`);
+}
+
+function undoLast() {
+  const sh = S.shots[S.shots.length - 1];
+  if (!sh) { toast("Rien à annuler"); return; }
+  S.shots.pop();
+  const used = S.shots.some(s => s.from === sh.to || s.to === sh.to);
+  if (!sh.closure && !used) S.stations = S.stations.filter(s => s.id !== sh.to);
+  compute();
+  // On reprend le segment depuis la station de départ : position = départ + visée annulée + avancée depuis
+  const back = freshLive(sh.from);
+  back.x = sh.dx + L.x; back.y = sh.dy + L.y; back.steps = sh.steps + L.steps;
+  back.track = (sh.track || [[0, 0, 0]]).concat(L.track.slice(1).map(t => [t[0] + sh.dx, t[1] + sh.dy, t[2] + sh.dz]));
+  if (sens.alt != null) { back.altRef = (L.altRef ?? sens.alt) - sh.dz; back.z = sens.alt - back.altRef; } else back.z = sh.dz + L.z;
+  L = back;
+  if (sh.closure) S.shots.forEach(s => { if (s.corrBy === sh.id) { delete s.corr; delete s.corrBy; } });
+  compute(); save(); renderAll(); toast("Dernière visée annulée");
+}
+
+function restartFrom(id) {
+  L = freshLive(id); compute(); save(); renderAll(); closeSheet();
+  toast("Le lever repart de S" + stationById(id).name);
+}
+
+/* Fermeture de boucle : visée vers une station existante, puis compensation de l'écart. */
+function closeOn(id) {
+  if (id === L.from) { toast("Choisis une autre station que celle de départ"); return; }
+  const path = findPath(id, L.from);
+  const vec = [L.x, L.y, L.z];
+  const sh = { id: "f" + Date.now().toString(36), from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: L.steps, manual: false, closure: true, note: "Fermeture", track: L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() };
+  const pa = G.pos[L.from], pb = G.pos[id];
+  const err = [pa[0] + vec[0] - pb[0], pa[1] + vec[1] - pb[1], pa[2] + vec[2] - pb[2]];
+  S.shots.push(sh);
+  let msg;
+  if (path) {
+    const loop = path.concat([[sh, 1]]);
+    const lens = loop.map(([s]) => { const v = shotVec(s); return Math.hypot(v[0], v[1], v[2]); });
+    const tot = lens.reduce((a, b) => a + b, 0) || 1;
+    loop.forEach(([s, dir], i) => {
+      const f = lens[i] / tot, c = s.corr || [0, 0, 0];
+      s.corr = [c[0] - dir * err[0] * f, c[1] - dir * err[1] * f, c[2] - dir * err[2] * f];
+      if (s !== sh) s.corrBy = sh.id;
+    });
+    const e = Math.hypot(...err);
+    msg = `Boucle fermée sur S${stationById(id).name} · écart ${fmt(e, 1)} m (${fmt(100 * e / tot, 1)} %) compensé`;
+  } else msg = "Visée de jonction ajoutée";
+  L = freshLive(id); vibrate(120); compute(); save(); renderAll(); closeSheet(); toast(msg);
+}
+
+/* ---------- Sauvegarde ---------- */
+let saveT = null;
+function save() { store.set("ariane.s." + S.id, S); store.set("ariane.live." + S.id, L); store.set("ariane.cur", S.id); const ids = store.get("ariane.list", []); if (!ids.includes(S.id)) { ids.push(S.id); store.set("ariane.list", ids); } }
+function saveSoon() { clearTimeout(saveT); saveT = setTimeout(save, 1500); }
+function loadSurvey(id) {
+  const s = store.get("ariane.s." + id, null); if (!s) return false;
+  S = s; L = store.get("ariane.live." + id, null) || freshLive(S.stations[S.stations.length - 1].id);
+  L.altRef = sens.alt; L.z = 0; // la pression a pu changer : on repart du niveau actuel
+  compute(); return true;
+}
+
+/* ---------- Exports ---------- */
+const safeName = s => (s || "topo").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "topo";
+function rows() {
+  return S.shots.map(sh => { const p = shotPolar(sh.dx, sh.dy, sh.dz); return { sh, p, from: stationById(sh.from), to: stationById(sh.to) }; });
+}
+function exportSurvex() {
+  const n = safeName(S.name), out = [];
+  out.push(`; ${S.name}`, `; Lever Ariane Topo (estime : podomètre + boussole + baromètre)`, `; Exporté le ${new Date().toLocaleString("fr-FR")}`, `*begin ${n}`, `*title "${S.name.replace(/"/g, "'")}"`);
+  out.push(`*declination ${S.decl.toFixed(1)} degrees`, `*units tape metres`, `*entrance ${S.stations[0].name}`, `*fix ${S.stations[0].name} 0 0 0`, ``, `*data normal from to tape compass clino`);
+  rows().forEach(({ sh, p, from, to }) => out.push(`${from.name}\t${to.name}\t${p.len.toFixed(2)}\t${p.az.toFixed(1)}\t${p.clino.toFixed(1)}` + (sh.note || sh.manual ? `\t; ${sh.manual ? "visée manuelle " : ""}${sh.note || ""}` : "")));
+  const withDims = S.stations.filter(s => s.lrud);
+  if (withDims.length) { out.push(``, `*data passage station left right up down`); withDims.forEach(s => out.push(`${s.name}\t${s.lrud.map(v => v.toFixed(1)).join("\t")}`)); }
+  S.stations.filter(s => s.note).forEach(s => out.push(`; ${s.name} : ${s.note}`));
+  out.push(`*end ${n}`, ``);
+  return { name: n + ".svx", mime: "text/plain", text: out.join("\n") };
+}
+function exportTherion() {
+  const n = safeName(S.name), out = [];
+  out.push(`encoding utf-8`, `# Lever Ariane Topo`, `survey ${n} -title "${S.name.replace(/"/g, "'")}"`, `  centreline`, `    date ${S.created.slice(0, 10).replace(/-/g, ".")}`, `    declination ${S.decl.toFixed(1)} degrees`, `    station ${S.stations[0].name} "${(S.stations[0].note || "entrée").replace(/"/g, "'")}" entrance`, `    data normal from to length compass clino`);
+  rows().forEach(({ p, from, to }) => out.push(`      ${from.name} ${to.name} ${p.len.toFixed(2)} ${p.az.toFixed(1)} ${p.clino.toFixed(1)}`));
+  const withDims = S.stations.filter(s => s.lrud);
+  if (withDims.length) { out.push(`    data dimensions station left right up down`); withDims.forEach(s => out.push(`      ${s.name} ${s.lrud.map(v => v.toFixed(1)).join(" ")}`)); }
+  out.push(`  endcentreline`, `endsurvey`, ``);
+  return { name: n + ".th", mime: "text/plain", text: out.join("\n") };
+}
+function exportCSV() {
+  const out = ["de;vers;longueur_m;azimut_mag_deg;pente_deg;gauche;droite;haut;bas;remarque"];
+  rows().forEach(({ sh, p, from, to }) => { const d = to.lrud || ["", "", "", ""]; out.push([from.name, to.name, fmt(p.len, 2), fmt(p.az, 1), fmt(p.clino, 1), ...d.map(v => v === "" ? "" : fmt(v, 1)), (sh.note || "").replace(/;/g, ",")].join(";")); });
+  return { name: safeName(S.name) + ".csv", mime: "text/csv", text: "﻿" + out.join("\n") };
+}
+function exportJSON() { return { name: safeName(S.name) + ".ariane.json", mime: "application/json", text: JSON.stringify(S, null, 1) }; }
+function doExport(f, share) {
+  if (NATIVE) {
+    const uri = Android.saveFile(f.name, f.mime, f.text);
+    if (!uri) { toast("Échec de l'enregistrement du fichier"); return; }
+    if (share) Android.share(uri, f.mime); else toast("Enregistré dans Téléchargements/ArianeTopo/" + f.name);
+  } else {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([f.text], { type: f.mime })); a.download = f.name; a.click();
+  }
+}
+
+/* ---------- Rendu des mesures ---------- */
+let liveQueued = false;
+function scheduleLive() { if (!liveQueued) { liveQueued = true; requestAnimationFrame(() => { liveQueued = false; renderLive(); draw(); }); } }
+function renderLive() {
+  const p = shotPolar(L.x, L.y, L.z);
+  $("#lFrom").textContent = label(L.from);
+  $("#lDist").innerHTML = fmt(p.len) + "<small> m</small>";
+  $("#lHead").innerHTML = sens.head == null ? "—" : Math.round(norm360(sens.head + S.decl)) + "<small>°</small>";
+  $("#lDz").innerHTML = L.altRef == null ? "—" : (L.z >= 0.05 ? "+" : "") + fmt(L.z) + "<small> m</small>";
+  $("#stNext").textContent = "→ S" + S.nextId;
+  $("#paused").hidden = !L.paused;
+  $("#aPause").classList.toggle("on", L.paused);
+  $("#aPause").innerHTML = L.paused ? "<em>▶</em>Reprendre" : "<em>⏸</em>Pause";
+  updateChips();
+  if (sheetLive) sheetLive();
+}
+function chip(el, state, text) { el.className = "chip " + state; el.lastChild.textContent = text; }
+function updateChips() {
+  const c = sens.caps;
+  if (c.rot === false) chip($("#cMag"), "bad", "Cap");
+  else if (sens.head == null) chip($("#cMag"), "", "Cap");
+  else chip($("#cMag"), sens.magAcc >= 3 ? "ok" : sens.magAcc === 2 ? "warn" : "bad", sens.headAcc > 0 ? "±" + Math.round(sens.headAcc) + "°" : "Cap");
+  chip($("#cBaro"), c.baro === false ? "bad" : sens.alt != null ? "ok" : "", "Baro");
+  chip($("#cStep"), c.step === false ? "bad" : sens.stepSeen ? "ok" : "", "Pas");
+}
+function renderAll() {
+  $("#tname").textContent = S.name;
+  const n = S.shots.length;
+  $("#tsub").textContent = `${n} visée${n > 1 ? "s" : ""} · ${fmt(G.total, 0)} m · ↕ ${fmt(G.zmax - G.zmin, 0)} m`;
+  renderLive(); draw();
+}
+
+/* ---------- Vue (plan / coupe développée / 3D) ---------- */
+const cv = $("#cv"), cx = cv.getContext("2d");
+const view = { mode: "plan", follow: true, k: 20, u0: 0, v0: 0, yaw: -30 * D2R, tilt: 25 * D2R };
+function trueXY(x, y) { const d = S.decl * D2R; return [x * Math.cos(d) + y * Math.sin(d), -x * Math.sin(d) + y * Math.cos(d)]; }
+function proj(P, extV) {
+  const [e, n] = trueXY(P[0], P[1]), z = P[2];
+  if (view.mode === "plan") return [e, n, 0];
+  if (view.mode === "coupe") return [extV, z, 0];
+  const ca = Math.cos(view.yaw), sa = Math.sin(view.yaw), x1 = e * ca - n * sa, y1 = e * sa + n * ca;
+  const cb = Math.cos(view.tilt), sb = Math.sin(view.tilt);
+  return [x1, z * cb - y1 * sb, y1 * cb + z * sb];
+}
+function toScreen(uv) { const W = cv.clientWidth, H = cv.clientHeight; return [W / 2 + (uv[0] - view.u0) * view.k, H / 2 - (uv[1] - view.v0) * view.k]; }
+function lrudN(sh) { const v = shotVec(sh), h = Math.hypot(v[0], v[1]) || 1; return [-v[1] / h, v[0] / h]; }
+
+function collect() {
+  // Points projetés de tout ce qui est dessiné, pour l'ajustement automatique.
+  const pts = [];
+  for (const id in G.pos) pts.push(proj(G.pos[id], G.ext[id]));
+  const lp = livePos(); pts.push(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y)));
+  return pts;
+}
+function fitView() {
+  const pts = collect(), W = cv.clientWidth, H = cv.clientHeight;
+  let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+  pts.forEach(p => { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c = Math.min(c, p[1]); d = Math.max(d, p[1]); });
+  const span = Math.max(b - a, (d - c) * W / H, 8);
+  view.k = Math.min(60, (W - 60) / Math.max(b - a, 4), (H - 80) / Math.max(d - c, 4));
+  if (!isFinite(view.k) || span <= 0) view.k = 20;
+  view.u0 = (a + b) / 2; view.v0 = (c + d) / 2 + 12 / view.k;
+}
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+const COL = {};
+function draw() {
+  if (!S) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  if (!COL.amber) ["--amber", "--fg", "--muted", "--line", "--wall", "--track", "--rock", "--ok"].forEach(k => COL[k.slice(2)] = css(k));
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
+  if (view.follow) fitView();
+  drawGrid(W, H);
+  const P = id => toScreen(proj(G.pos[id], G.ext[id]));
+
+  // Sections (parois) : plan = contour gauche/droite ; 3D = boîtes translucides
+  if (view.mode !== "coupe") drawWalls();
+  else drawCoupeWalls();
+
+  // Trace brute du téléphone
+  cx.strokeStyle = COL.track; cx.lineWidth = 1; cx.setLineDash([2, 3]);
+  S.shots.forEach(sh => {
+    if (!sh.track || !G.pos[sh.from] || view.mode === "coupe") return;
+    const o = G.pos[sh.from]; cx.beginPath();
+    sh.track.forEach((t, i) => { const s = toScreen(proj([o[0] + t[0], o[1] + t[1], o[2] + t[2]], 0)); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); });
+    cx.stroke();
+  });
+  cx.setLineDash([]);
+
+  // Squelette
+  cx.strokeStyle = COL.amber; cx.lineWidth = 2.5; cx.lineCap = "round";
+  S.shots.forEach(sh => {
+    if (!G.pos[sh.from] || !G.pos[sh.to]) return;
+    const a = P(sh.from);
+    let b;
+    if (view.mode === "coupe" && G.ext[sh.to] < G.ext[sh.from]) { const v = shotVec(sh); b = toScreen([G.ext[sh.from] + Math.hypot(v[0], v[1]), G.pos[sh.to][2]]); }
+    else b = P(sh.to);
+    cx.globalAlpha = sh.closure ? .6 : 1; cx.setLineDash(sh.closure ? [6, 4] : []);
+    cx.beginPath(); cx.moveTo(a[0], a[1]); cx.lineTo(b[0], b[1]); cx.stroke();
+  });
+  cx.globalAlpha = 1; cx.setLineDash([]);
+
+  // Segment en cours
+  const lp = livePos(), ls = toScreen(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y))), fs = P(L.from);
+  cx.strokeStyle = COL.fg; cx.lineWidth = 1.5; cx.setLineDash([5, 5]);
+  cx.beginPath(); cx.moveTo(fs[0], fs[1]); cx.lineTo(ls[0], ls[1]); cx.stroke(); cx.setLineDash([]);
+
+  // Stations
+  cx.font = "600 12px " + css("--sans"); cx.textBaseline = "middle";
+  S.stations.forEach(st => {
+    if (!G.pos[st.id]) return;
+    const s = P(st.id), isFrom = st.id === L.from;
+    cx.fillStyle = isFrom ? COL.amber : COL.fg; cx.beginPath(); cx.arc(s[0], s[1], isFrom ? 5 : 3.5, 0, 7); cx.fill();
+    if (st.id === S.stations[0].id) { cx.strokeStyle = COL.ok; cx.lineWidth = 2; cx.beginPath(); cx.arc(s[0], s[1], 8, 0, 7); cx.stroke(); }
+    if (view.k > 6 || isFrom || st.note) { cx.fillStyle = COL.muted; cx.fillText(st.name, s[0] + 8, s[1] - 9); }
+  });
+
+  // Position du téléphone + cap
+  cx.fillStyle = COL.fg; cx.beginPath(); cx.arc(ls[0], ls[1], 6, 0, 7); cx.fill();
+  if (sens.head != null && view.mode === "plan") {
+    const h = (sens.head + S.decl) * D2R;
+    cx.strokeStyle = COL.fg; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(ls[0], ls[1]); cx.lineTo(ls[0] + 22 * Math.sin(h), ls[1] - 22 * Math.cos(h)); cx.stroke();
+  }
+  drawOverlay(W, H);
+}
+function drawGrid(W, H) {
+  // pas de grille « rond » : 1, 2, 5, 10, 20, 50 m...
+  const target = 70 / view.k; let step = 1;
+  for (const s of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) { step = s; if (s >= target) break; }
+  if (view.mode === "3d") return;
+  cx.strokeStyle = COL.line; cx.lineWidth = 1;
+  const u1 = view.u0 - W / 2 / view.k, u2 = view.u0 + W / 2 / view.k, v1 = view.v0 - H / 2 / view.k, v2 = view.v0 + H / 2 / view.k;
+  cx.beginPath();
+  for (let u = Math.ceil(u1 / step) * step; u <= u2; u += step) { const x = toScreen([u, 0])[0]; cx.moveTo(x, 0); cx.lineTo(x, H); }
+  for (let v = Math.ceil(v1 / step) * step; v <= v2; v += step) { const y = toScreen([0, v])[1]; cx.moveTo(0, y); cx.lineTo(W, y); }
+  cx.stroke();
+  view.gridStep = step;
+}
+function drawOverlay(W, H) {
+  // échelle
+  const step = view.gridStep || 10, px = step * view.k;
+  cx.fillStyle = COL.muted; cx.strokeStyle = COL.muted; cx.lineWidth = 2; cx.font = "11px " + css("--sans");
+  if (view.mode !== "3d") {
+    cx.beginPath(); cx.moveTo(12, H - 14); cx.lineTo(12 + px, H - 14); cx.moveTo(12, H - 18); cx.lineTo(12, H - 10); cx.moveTo(12 + px, H - 18); cx.lineTo(12 + px, H - 10); cx.stroke();
+    cx.fillText(fmt(step, step < 1 ? 1 : 0) + " m", 16 + px, H - 14);
+  }
+  // nord / légende
+  if (view.mode === "plan") {
+    const x = W - 24, y = H - 30;
+    cx.fillStyle = COL.fg; cx.beginPath(); cx.moveTo(x, y - 14); cx.lineTo(x - 6, y + 6); cx.lineTo(x, y + 2); cx.lineTo(x + 6, y + 6); cx.closePath(); cx.fill();
+    cx.fillStyle = COL.muted; cx.textAlign = "center"; cx.fillText("N", x, y - 22); cx.textAlign = "left";
+  } else if (view.mode === "coupe") {
+    cx.textAlign = "right"; cx.fillText("coupe développée · altitude relative", W - 10, H - 14); cx.textAlign = "left";
+  } else {
+    cx.textAlign = "right"; cx.fillText("glisser pour tourner", W - 10, H - 14); cx.textAlign = "left";
+  }
+}
+function drawWalls() {
+  const polys = [];
+  S.shots.forEach(sh => {
+    const a = stationById(sh.from), b = stationById(sh.to);
+    if (!a || !b || (!a.lrud && !b.lrud) || !G.pos[a.id] || !G.pos[b.id]) return;
+    const n = lrudN(sh), la = a.lrud || b.lrud, lb = b.lrud || a.lrud, pa = G.pos[a.id], pb = G.pos[b.id];
+    const corner = (p, l, side, up) => { const w = side > 0 ? l[0] : -l[1]; return [p[0] + n[0] * w, p[1] + n[1] * w, p[2] + (up ? l[2] : -l[3])]; };
+    if (view.mode === "plan") {
+      polys.push({ z: 0, pts: [corner(pa, la, 1, 1), corner(pb, lb, 1, 1), corner(pb, lb, -1, 1), corner(pa, la, -1, 1)] });
+    } else {
+      const A8 = [corner(pa, la, 1, 1), corner(pa, la, -1, 1), corner(pa, la, -1, 0), corner(pa, la, 1, 0)];
+      const B8 = [corner(pb, lb, 1, 1), corner(pb, lb, -1, 1), corner(pb, lb, -1, 0), corner(pb, lb, 1, 0)];
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; polys.push({ pts: [A8[i], A8[j], B8[j], B8[i]] }); }
+    }
+  });
+  const pr = polys.map(p => { const q = p.pts.map(P => proj(P, 0)); return { s: q.map(toScreen), z: q.reduce((a, b) => a + b[2], 0) / q.length }; });
+  pr.sort((a, b) => b.z - a.z);
+  cx.fillStyle = COL.wall; cx.strokeStyle = "rgba(242,184,75,.35)"; cx.lineWidth = 1;
+  pr.forEach(p => { cx.beginPath(); p.s.forEach((s, i) => i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1])); cx.closePath(); cx.fill(); if (view.mode === "3d") cx.stroke(); });
+}
+function drawCoupeWalls() {
+  cx.fillStyle = COL.wall;
+  S.shots.forEach(sh => {
+    const a = stationById(sh.from), b = stationById(sh.to);
+    if (!a || !b || (!a.lrud && !b.lrud) || !G.pos[a.id] || !G.pos[b.id]) return;
+    const la = a.lrud || b.lrud, lb = b.lrud || a.lrud, v = shotVec(sh);
+    const ea = G.ext[a.id], eb = ea + Math.hypot(v[0], v[1]), za = G.pos[a.id][2], zb = za + v[2];
+    const q = [[ea, za + la[2]], [eb, zb + lb[2]], [eb, zb - lb[3]], [ea, za - la[3]]].map(toScreen);
+    cx.beginPath(); q.forEach((s, i) => i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1])); cx.closePath(); cx.fill();
+  });
+}
+
+/* Gestes : 1 doigt = déplacer (ou tourner en 3D), 2 doigts = zoom */
+const ptrs = new Map(); let gest = null;
+cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); gest = null; });
+cv.addEventListener("pointermove", e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+  if (ptrs.size === 1) {
+    if (view.mode === "3d") { view.yaw -= dx * 0.01; view.tilt = Math.max(-1.5, Math.min(1.5, view.tilt + dy * 0.01)); }
+    else { if (Math.abs(dx) + Math.abs(dy) < 1) return; view.follow = false; view.u0 -= dx / view.k; view.v0 += dy / view.k; }
+  } else if (ptrs.size === 2) {
+    const [p1, p2] = [...ptrs.values()], d = Math.hypot(p1[0] - p2[0], p1[1] - p2[1]);
+    if (gest) { view.follow = false; view.k = Math.max(0.2, Math.min(400, view.k * d / gest)); }
+    gest = d;
+  }
+  $("#fit").hidden = view.follow; draw();
+});
+const up = e => { ptrs.delete(e.pointerId); gest = null; };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", e => { e.preventDefault(); view.follow = false; view.k *= e.deltaY < 0 ? 1.15 : 1 / 1.15; $("#fit").hidden = false; draw(); }, { passive: false });
+$("#fit").onclick = () => { view.follow = true; $("#fit").hidden = true; draw(); };
+$("#tabs").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  view.mode = b.dataset.v; view.follow = true; $("#fit").hidden = true;
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b)); draw();
+};
+window.addEventListener("resize", draw);
+
+/* ---------- Feuilles (dialogues) ---------- */
+let sheetLive = null;
+function openSheet(html, onLive) {
+  $("#sheet").innerHTML = '<div class="grip"></div>' + html; $("#sheet").hidden = false; $("#backdrop").hidden = false; $("#sheet").scrollTop = 0;
+  sheetLive = onLive || null; if (sheetLive) sheetLive();
+}
+function closeSheet() { $("#sheet").hidden = true; $("#backdrop").hidden = true; sheetLive = null; calib = null; }
+$("#backdrop").onclick = closeSheet;
+let toastT;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3200); }
+
+/* Visée manuelle : le téléphone sert de compas-clinomètre. */
+function sheetManual() {
+  let cap = null;
+  openSheet(`
+    <h2>Visée manuelle</h2>
+    <p class="hint">Pour une étroiture, un puits ou un passage où l'on ne marche pas. Vise la prochaine station avec le haut du téléphone (ou avec le dos, téléphone debout), puis capture le cap et la pente.</p>
+    <div class="row"><div class="big" id="mCap">—<small>cap</small></div><div class="big" id="mPit">—<small>pente</small></div></div>
+    <button class="btn" id="mGrab" type="button">Capturer cap et pente</button>
+    <div class="row">
+      <div class="field"><label for="mLen">Longueur (m)</label><input id="mLen" inputmode="decimal" placeholder="ex. 4,5"></div>
+      <div class="field"><label for="mDz">Dénivelé (m, optionnel)</label><input id="mDz" inputmode="decimal" placeholder="calculé"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="mBack"> Visée arrière (je vise la station d'où je viens)</label>
+    <div class="field"><label for="mNote">Note</label><input id="mNote" placeholder="ex. puits, ressaut, étroiture"></div>
+    <button class="btn primary" id="mAdd" type="button">Ajouter la station S${S.nextId}</button>`,
+    () => {
+      const c = cap || (sens.head == null ? null : [sens.head, sens.pitch]);
+      $("#mCap").innerHTML = (c ? Math.round(norm360(c[0] + S.decl)) + "°" : "—") + `<small>cap ${cap ? "capturé" : "en direct"}</small>`;
+      $("#mPit").innerHTML = (c ? (c[1] > 0 ? "+" : "") + Math.round(c[1]) + "°" : "—") + `<small>pente ${cap ? "capturée" : "en direct"}</small>`;
+    });
+  $("#mGrab").onclick = () => { if (sens.head == null) { toast("Boussole indisponible"); return; } cap = [sens.head, sens.pitch]; vibrate(40); sheetLive(); $("#mGrab").textContent = "Recapturer"; };
+  $("#mAdd").onclick = () => {
+    const len = num($("#mLen").value);
+    if (!len || len <= 0) { toast("Indique la longueur de la visée"); return; }
+    const c = cap || (sens.head == null ? [0, 0] : [sens.head, sens.pitch]);
+    let az = c[0], pit = c[1];
+    if ($("#mBack").checked) { az = norm360(az + 180); pit = -pit; }
+    let dz = num($("#mDz").value), H;
+    if (dz != null) { dz = Math.max(-len, Math.min(len, dz)); H = Math.sqrt(len * len - dz * dz); } else { dz = len * Math.sin(pit * D2R); H = len * Math.cos(pit * D2R); }
+    closeSheet();
+    addStation({ manual: true, vec: [H * Math.sin(az * D2R), H * Math.cos(az * D2R), dz], note: $("#mNote")?.value || "" });
+  };
+}
+
+/* Section (gauche/droite/haut/bas) et note de la station courante */
+function sheetStation(id) {
+  const st = stationById(id), l = st.lrud || ["", "", "", ""];
+  openSheet(`
+    <h2>Station S${esc(st.name)}</h2>
+    <p class="hint">Dimensions du conduit à cette station, estimées ou mesurées (en mètres). Elles servent au contour du plan et au volume 3D.</p>
+    <div class="row">
+      <div class="field"><label for="dL">Gauche</label><input id="dL" inputmode="decimal" value="${l[0] === "" ? "" : fmt(l[0])}"></div>
+      <div class="field"><label for="dR">Droite</label><input id="dR" inputmode="decimal" value="${l[1] === "" ? "" : fmt(l[1])}"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label for="dU">Haut</label><input id="dU" inputmode="decimal" value="${l[2] === "" ? "" : fmt(l[2])}"></div>
+      <div class="field"><label for="dD">Bas</label><input id="dD" inputmode="decimal" value="${l[3] === "" ? "" : fmt(l[3])}"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label for="dName">Nom</label><input id="dName" value="${esc(st.name)}"></div>
+    </div>
+    <div class="field"><label for="dNote">Note</label><textarea id="dNote" rows="2" placeholder="ex. carrefour, concrétions, arrivée d'eau">${esc(st.note)}</textarea></div>
+    <button class="btn primary" id="dOk" type="button">Enregistrer</button>`);
+  $("#dOk").onclick = () => {
+    const v = ["#dL", "#dR", "#dU", "#dD"].map(s => num($(s).value));
+    st.lrud = v.every(x => x == null) ? null : v.map(x => Math.max(0, x || 0));
+    const nm = $("#dName").value.trim().replace(/\s+/g, "_");
+    if (nm && nm !== st.name) { if (S.stations.some(s => s.name === nm)) { toast("Ce nom existe déjà"); return; } st.name = nm; }
+    st.note = $("#dNote").value.trim();
+    compute(); save(); renderAll(); closeSheet(); toast("Station S" + st.name + " enregistrée");
+  };
+}
+
+function stationList(title, hint, onPick, excludeId) {
+  const items = S.stations.filter(s => s.id !== excludeId && G.pos[s.id]).slice().reverse()
+    .map(s => `<button type="button" data-id="${s.id}"><em>●</em><span>S${esc(s.name)} <small>${esc(s.note)}</small></span><small>${fmt(G.pos[s.id][2], 0)} m</small></button>`).join("");
+  openSheet(`<h2>${title}</h2><p class="hint">${hint}</p><div class="menu">${items || '<p class="hint">Aucune station.</p>'}</div>`);
+  $("#sheet .menu").onclick = e => { const b = e.target.closest("button[data-id]"); if (b) onPick(+b.dataset.id); };
+}
+function sheetBranch() {
+  openSheet(`
+    <h2>Boucle ou branche</h2>
+    <div class="menu">
+      <button type="button" id="bClose"><em>⟲</em><span>Fermer une boucle<br><small>Je suis revenu sur une station déjà levée</small></span></button>
+      <button type="button" id="bFrom"><em>⑂</em><span>Repartir d'une station<br><small>Lever une galerie latérale depuis un carrefour</small></span></button>
+      <button type="button" id="bUndo"><em>↶</em><span>Annuler la dernière visée</span></button>
+    </div>`);
+  $("#bClose").onclick = () => stationList("Fermer sur…", "Choisis la station où tu te trouves. L'écart de fermeture sera réparti sur la boucle.", closeOn, L.from);
+  $("#bFrom").onclick = () => stationList("Repartir de…", "Place-toi sur la station choisie avant de valider.", restartFrom, null);
+  $("#bUndo").onclick = () => { closeSheet(); undoLast(); };
+}
+
+/* Liste des visées */
+function sheetShots() {
+  const r = rows();
+  const body = r.map(({ sh, p, from, to }) => `<tr class="tap" data-id="${sh.id}"><td>${esc(from.name)}→${esc(to.name)}${sh.manual ? '<span class="tag">manuel</span>' : ""}${sh.closure ? '<span class="tag">boucle</span>' : ""}${sh.corr ? '<span class="tag">compensé</span>' : ""}</td><td>${fmt(p.len, 2)}</td><td>${fmt(norm360(p.az + S.decl), 0)}</td><td>${p.clino > 0 ? "+" : ""}${fmt(p.clino, 0)}</td></tr>`).join("");
+  openSheet(`<h2>Visées</h2><p class="hint">Valeurs mesurées, avant compensation. Touche une ligne pour la corriger.</p>
+    <table><thead><tr><th>De→À</th><th>Long. m</th><th>Cap °</th><th>Pente °</th></tr></thead><tbody>${body || '<tr><td colspan="4">Aucune visée pour l\'instant.</td></tr>'}</tbody></table>`);
+  $("#sheet tbody").onclick = e => { const tr = e.target.closest("tr[data-id]"); if (tr) sheetEditShot(tr.dataset.id); };
+}
+function sheetEditShot(sid) {
+  const sh = S.shots.find(s => s.id === sid), p = shotPolar(sh.dx, sh.dy, sh.dz);
+  openSheet(`
+    <h2>Visée S${esc(stationById(sh.from).name)} → S${esc(stationById(sh.to).name)}</h2>
+    <p class="hint">${sh.manual ? "Visée manuelle." : `Estimée sur ${sh.steps} pas de ${fmt(prefs.stepLen, 2)} m.`} Corrige si tu as mesuré.</p>
+    <div class="row">
+      <div class="field"><label for="eLen">Longueur (m)</label><input id="eLen" inputmode="decimal" value="${fmt(p.len, 2)}"></div>
+      <div class="field"><label for="eAz">Cap (° vrai)</label><input id="eAz" inputmode="decimal" value="${fmt(norm360(p.az + S.decl), 1)}"></div>
+      <div class="field"><label for="eCl">Pente (°)</label><input id="eCl" inputmode="decimal" value="${fmt(p.clino, 1)}"></div>
+    </div>
+    <div class="field"><label for="eNote">Note</label><input id="eNote" value="${esc(sh.note)}"></div>
+    <button class="btn primary" id="eOk" type="button">Enregistrer</button>
+    <button class="btn" id="eSt" type="button">Section et note de S${esc(stationById(sh.to).name)}</button>`);
+  $("#eOk").onclick = () => {
+    const len = num($("#eLen").value), az = num($("#eAz").value), cl = num($("#eCl").value);
+    if (len == null || az == null || cl == null || len <= 0) { toast("Valeurs invalides"); return; }
+    const a = (az - S.decl) * D2R, c = cl * D2R, H = len * Math.cos(c);
+    const changed = Math.abs(len - p.len) > 0.005 || Math.abs(az - norm360(p.az + S.decl)) > 0.05 || Math.abs(cl - p.clino) > 0.05;
+    if (changed) { sh.dx = H * Math.sin(a); sh.dy = H * Math.cos(a); sh.dz = len * Math.sin(c); sh.track = null; sh.edited = true; }
+    sh.note = $("#eNote").value.trim();
+    compute(); save(); renderAll(); sheetShots(); toast("Visée corrigée");
+  };
+  $("#eSt").onclick = () => sheetStation(sh.to);
+}
+
+/* Étalonnage du pas */
+function sheetCalib() {
+  calib = { running: false, steps: 0 };
+  openSheet(`
+    <h2>Étalonner mon pas</h2>
+    <p class="hint">Mesure une distance au décamètre (20 m ou plus), puis parcours-la en tenant le téléphone comme pendant un lever. Idéalement sur un terrain proche de celui de la grotte.</p>
+    <div class="big" id="cSteps">0<small>pas</small></div>
+    <button class="btn primary" id="cGo" type="button">Démarrer</button>
+    <div class="field"><label for="cDist">Distance parcourue (m)</label><input id="cDist" inputmode="decimal" placeholder="ex. 20"></div>
+    <button class="btn" id="cOk" type="button">Calculer la longueur de pas</button>
+    <p class="hint" style="margin-top:12px">Longueur actuelle : <b>${fmt(prefs.stepLen, 2)} m</b> par pas.</p>`);
+  $("#cGo").onclick = () => { calib.running = !calib.running; if (calib.running) calib.steps = 0; $("#cGo").textContent = calib.running ? "Arrêter" : "Recommencer"; renderCalib(); };
+  $("#cOk").onclick = () => {
+    const d = num($("#cDist").value);
+    if (!d || calib.steps < 10) { toast("Il faut au moins 10 pas et une distance"); return; }
+    prefs.stepLen = +(d / calib.steps).toFixed(3); store.set("ariane.prefs", prefs);
+    closeSheet(); renderAll(); toast("Pas étalonné : " + fmt(prefs.stepLen, 2) + " m");
+  };
+}
+function renderCalib() { const el = $("#cSteps"); if (el) el.innerHTML = calib.steps + "<small>pas" + (calib.running ? " · en cours" : "") + "</small>"; }
+
+function sheetSettings() {
+  openSheet(`
+    <h2>Réglages</h2>
+    <div class="field"><label for="sName">Nom de la topo</label><input id="sName" value="${esc(S.name)}"></div>
+    <div class="row">
+      <div class="field"><label for="sStep">Longueur de pas (m)</label><input id="sStep" inputmode="decimal" value="${fmt(prefs.stepLen, 2)}"></div>
+      <div class="field"><label for="sDecl">Déclinaison (° Est +)</label><input id="sDecl" inputmode="decimal" value="${fmt(S.decl, 1)}"></div>
+    </div>
+    <p class="hint">Déclinaison magnétique : environ +2° en France en 2026 (consulte la valeur exacte pour ton massif). La longueur de pas ne s'applique qu'aux prochains pas.</p>
+    <button class="btn primary" id="sOk" type="button">Enregistrer</button>`);
+  $("#sOk").onclick = () => {
+    const sl = num($("#sStep").value), dc = num($("#sDecl").value);
+    if (sl && sl > 0.2 && sl < 1.5) prefs.stepLen = sl;
+    if (dc != null && Math.abs(dc) < 30) { S.decl = dc; prefs.decl = dc; }
+    S.name = $("#sName").value.trim() || S.name;
+    store.set("ariane.prefs", prefs); save(); renderAll(); closeSheet(); toast("Réglages enregistrés");
+  };
+}
+
+function sheetSurveys() {
+  const ids = store.get("ariane.list", []).slice().reverse();
+  const items = ids.map(id => { const s = store.get("ariane.s." + id, null); if (!s) return ""; return `<button type="button" data-id="${id}"><em>${id === S.id ? "●" : "○"}</em><span>${esc(s.name)}<br><small>${s.shots.length} visées · ${new Date(s.created).toLocaleDateString("fr-FR")}</small></span></button>`; }).join("");
+  openSheet(`<h2>Mes topos</h2><div class="menu">${items}</div>
+    <button class="btn primary" id="nNew" type="button">Nouvelle topo (je suis à l'entrée)</button>
+    <button class="btn" id="nImp" type="button">Ouvrir une sauvegarde .json</button>
+    <button class="btn danger" id="nDel" type="button">Supprimer la topo en cours</button>`);
+  $("#sheet .menu").onclick = e => { const b = e.target.closest("button[data-id]"); if (b && loadSurvey(b.dataset.id)) { save(); renderAll(); closeSheet(); toast("Topo ouverte"); } };
+  $("#nNew").onclick = () => { S = newSurvey(); L = freshLive(0); compute(); save(); renderAll(); closeSheet(); toast("Nouvelle topo : tu es à la station S0"); };
+  $("#nImp").onclick = () => $("#fileIn").click();
+  $("#nDel").onclick = () => {
+    const b = $("#nDel");
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = "Confirmer la suppression de « " + S.name + " »"; return; }
+    const ids2 = store.get("ariane.list", []).filter(i => i !== S.id); store.set("ariane.list", ids2); store.del("ariane.s." + S.id); store.del("ariane.live." + S.id);
+    if (!(ids2.length && loadSurvey(ids2[ids2.length - 1]))) { S = newSurvey(); L = freshLive(0); compute(); }
+    save(); renderAll(); closeSheet(); toast("Topo supprimée");
+  };
+}
+$("#fileIn").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const s = JSON.parse(r.result);
+      if (!s.stations || !s.shots) throw 0;
+      if (store.get("ariane.s." + s.id, null)) s.id = "t" + Date.now().toString(36);
+      S = s; L = freshLive(S.stations[S.stations.length - 1].id); compute(); save(); renderAll(); closeSheet(); toast("Sauvegarde ouverte : " + S.name);
+    } catch (x) { toast("Ce fichier n'est pas une sauvegarde Ariane Topo"); }
+  };
+  r.readAsText(f); e.target.value = "";
+};
+
+function sheetMenu() {
+  openSheet(`<h2>${esc(S.name)}</h2><div class="menu">
+    <button type="button" id="oShots"><em>☰</em><span>Visées<br><small>Liste et corrections</small></span></button>
+    <button type="button" id="oSvx"><em>⇪</em><span>Exporter Survex (.svx)</span><small>Partager</small></button>
+    <button type="button" id="oTh"><em>⇪</em><span>Exporter Therion (.th)<br><small>Ouvrable dans TopoDroid</small></span><small>Partager</small></button>
+    <button type="button" id="oCsv"><em>⇪</em><span>Exporter tableau (.csv)</span><small>Partager</small></button>
+    <button type="button" id="oJson"><em>⤓</em><span>Sauvegarde complète (.json)</span><small>Téléch.</small></button>
+    <button type="button" id="oCal"><em>⟷</em><span>Étalonner mon pas<br><small>Actuel : ${fmt(prefs.stepLen, 2)} m</small></span></button>
+    <button type="button" id="oSet"><em>⚙</em><span>Réglages<br><small>Nom, déclinaison, longueur de pas</small></span></button>
+    <button type="button" id="oList"><em>▤</em><span>Mes topos</span></button>
+    <button type="button" id="oBlack"><em>◐</em><span>Écran noir<br><small>Économise la batterie, le lever continue</small></span></button>
+  </div>`);
+  $("#oShots").onclick = sheetShots;
+  $("#oSvx").onclick = () => doExport(exportSurvex(), true);
+  $("#oTh").onclick = () => doExport(exportTherion(), true);
+  $("#oCsv").onclick = () => doExport(exportCSV(), true);
+  $("#oJson").onclick = () => doExport(exportJSON(), false);
+  $("#oCal").onclick = sheetCalib;
+  $("#oSet").onclick = sheetSettings;
+  $("#oList").onclick = sheetSurveys;
+  $("#oBlack").onclick = () => { closeSheet(); $("#black").hidden = false; };
+}
+
+/* ---------- Boutons ---------- */
+$("#station").onclick = () => addStation();
+$("#aPause").onclick = () => { L.paused = !L.paused; save(); renderLive(); toast(L.paused ? "Pause : les pas ne sont plus comptés" : "Lever repris"); };
+$("#aManual").onclick = sheetManual;
+$("#aDims").onclick = () => sheetStation(L.from);
+$("#aMore").onclick = sheetBranch;
+$("#menuBtn").onclick = sheetMenu;
+$("#title").onclick = sheetSettings;
+$("#black").onclick = () => $("#black").hidden = true;
+
+/* ---------- Démarrage ---------- */
+(function boot() {
+  const cur = store.get("ariane.cur", null);
+  if (!(cur && loadSurvey(cur))) { S = newSurvey(); L = freshLive(0); compute(); save(); }
+  renderAll();
+  if (NATIVE) Android.ready();
+  else startDemo();
+})();
+
+/* ---------- Mode démo (navigateur sans capteurs) : simule la marche ---------- */
+function startDemo() {
+  const sim = { h: 20, hpa: 950, slope: 0 };
+  const push = () => { A.onRot(sim.h, 0, 6, 3); A.onPress(sim.hpa); };
+  const walk = n => { for (let i = 0; i < n; i++) { sim.hpa -= sim.slope * 0.7 * 0.115; A.onPress(sim.hpa); A.onStep(1); } };
+  A.onCaps(true, true, true); push();
+  if (!S.shots.length) {
+    S.name = "Exemple · réseau de démo";
+    const legs = [[10, 25, 0], [80, 20, 0.5], [150, 18, 0.3], [240, 22, -0.3]];
+    legs.forEach(([h, n, sl], i) => { sim.h = h; sim.slope = sl; push(); walk(n); addStation({ force: true }); stationById(S.nextId - 1).lrud = [1 + (i % 3) * 0.6, 1.2, 2 + (i % 2), 0.5]; });
+    stationById(0).lrud = [1.5, 1.5, 3, 0.5];
+    sim.h = 300; sim.slope = -0.25; push(); walk(12); sim.slope = 0;
+    compute(); save(); renderAll(); $("#toast").hidden = true;
+  }
+  const bar = document.createElement("div");
+  bar.id = "simbar";
+  bar.innerHTML = `<span>Démo</span><button type="button" data-a="l">↶ Tourner</button><button type="button" data-a="w">Marcher 5 pas</button><button type="button" data-a="r">Tourner ↷</button><button type="button" data-a="d">Pente : plat</button>`;
+  $("#viewwrap").appendChild(bar);
+  const st = document.createElement("style");
+  st.textContent = `#simbar{position:absolute;left:8px;right:8px;bottom:34px;display:flex;gap:6px;align-items:center;background:rgba(20,22,26,.9);border:1px dashed var(--amber);border-radius:12px;padding:6px}
+  #simbar span{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--amber);padding:0 4px}
+  #simbar button{flex:1;padding:8px 4px;border-radius:8px;background:var(--panel);font-size:12px}`;
+  document.head.appendChild(st);
+  bar.onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const a = b.dataset.a;
+    if (a === "l") sim.h = norm360(sim.h - 30);
+    if (a === "r") sim.h = norm360(sim.h + 30);
+    if (a === "d") { sim.slope = sim.slope === 0 ? 0.5 : sim.slope > 0 ? -0.5 : 0; b.textContent = "Pente : " + (sim.slope === 0 ? "plat" : sim.slope > 0 ? "monte" : "descend"); }
+    push(); if (a === "w") walk(5);
+  };
+}
+</script>
+</body>
+</html>

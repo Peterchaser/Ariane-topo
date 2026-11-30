@@ -1,0 +1,250 @@
+package fr.ariane.topo;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.MediaStore;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.window.OnBackInvokedDispatcher;
+
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
+/**
+ * Hôte natif minimal : l'interface est en HTML/JS (assets/index.html),
+ * les capteurs (podomètre, orientation, baromètre) sont lus ici et
+ * transmis à la page via window.A.onSensor(...).
+ */
+public class MainActivity extends Activity implements SensorEventListener {
+
+    private WebView web;
+    private SensorManager sm;
+    private Sensor stepSensor, rotSensor, pressSensor, accelSensor;
+    private boolean pageReady = false;
+
+    // Orientation courante
+    private float heading = 0f, pitch = 0f, headAcc = -1f;
+    private int magAccuracy = -1;
+    private long lastRotPush = 0;
+    // Baromètre lissé
+    private double pressure = 0;
+    private long lastPressPush = 0;
+    // Détection de pas de secours (accéléromètre)
+    private double accAvg = 9.81, lastPeakT = 0;
+    private boolean above = false;
+
+    private ValueCallback<Uri[]> fileCb;
+    private static final int REQ_FILE = 42;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(0xFF14161A);
+        getWindow().setNavigationBarColor(0xFF14161A);
+
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF14161A);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        web.addJavascriptInterface(new Bridge(), "Android");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(Intent.createChooser(i, "Ouvrir une sauvegarde"), REQ_FILE);
+                return true;
+            }
+        });
+        web.loadUrl("file:///android_asset/index.html");
+        setContentView(web);
+
+        sm = (SensorManager) getSystemService(SENSOR_SERVICE);
+        stepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
+        rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        pressSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE);
+        if (stepSensor == null) accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+
+        if (checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, 1);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> js("A.back()"));
+        }
+        registerSensors();
+    }
+
+    private void registerSensors() {
+        sm.unregisterListener(this);
+        if (stepSensor != null && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED)
+            sm.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_FASTEST);
+        if (rotSensor != null) sm.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
+        if (pressSensor != null) sm.registerListener(this, pressSensor, SensorManager.SENSOR_DELAY_UI);
+        if (accelSensor != null) sm.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        registerSensors();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req == REQ_FILE && fileCb != null) {
+            Uri[] r = (res == RESULT_OK && data != null && data.getData() != null) ? new Uri[]{data.getData()} : null;
+            fileCb.onReceiveValue(r);
+            fileCb = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        sm.unregisterListener(this);
+        super.onDestroy();
+    }
+
+    private void js(String code) {
+        if (!pageReady) return;
+        web.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent e) {
+        int t = e.sensor.getType();
+        if (t == Sensor.TYPE_STEP_DETECTOR) {
+            js("A.onStep(1)");
+        } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
+            float[] R = new float[9];
+            SensorManager.getRotationMatrixFromVector(R, e.values);
+            // Axe Y du téléphone (haut de l'écran) en coordonnées monde (X=Est, Y=Nord, Z=Haut)
+            float yx = R[1], yy = R[4], yz = R[7];
+            // Axe -Z (dos du téléphone / caméra) si le téléphone est tenu debout
+            float zx = -R[2], zy = -R[5], zz = -R[8];
+            float vx, vy, vz;
+            if (Math.abs(yz) < 0.75f) { vx = yx; vy = yy; vz = yz; } else { vx = zx; vy = zy; vz = zz; }
+            double h = Math.toDegrees(Math.atan2(vx, vy));
+            if (h < 0) h += 360;
+            heading = (float) h;
+            pitch = (float) Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, vz))));
+            if (e.values.length > 4 && e.values[4] > 0) headAcc = (float) Math.toDegrees(e.values[4]);
+            long now = System.currentTimeMillis();
+            if (now - lastRotPush > 100) {
+                lastRotPush = now;
+                js(String.format(Locale.US, "A.onRot(%.2f,%.2f,%.1f,%d)", heading, pitch, headAcc, magAccuracy));
+            }
+        } else if (t == Sensor.TYPE_PRESSURE) {
+            double p = e.values[0];
+            pressure = pressure == 0 ? p : pressure * 0.85 + p * 0.15;
+            long now = System.currentTimeMillis();
+            if (now - lastPressPush > 500) {
+                lastPressPush = now;
+                js(String.format(Locale.US, "A.onPress(%.4f)", pressure));
+            }
+        } else if (t == Sensor.TYPE_ACCELEROMETER) {
+            double m = Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+            accAvg = accAvg * 0.98 + m * 0.02;
+            double now = e.timestamp / 1e9;
+            if (!above && m > accAvg + 1.6 && now - lastPeakT > 0.3) {
+                above = true; lastPeakT = now; js("A.onStep(1)");
+            } else if (above && m < accAvg) {
+                above = false;
+            }
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor s, int acc) {
+        if (s.getType() == Sensor.TYPE_ROTATION_VECTOR) magAccuracy = acc;
+    }
+
+    /** Volume − = nouvelle station (utilisable avec des gants, téléphone en poche ou écran noir). */
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (e.getRepeatCount() == 0) js("A.hwStation()");
+            return true;
+        }
+        return super.onKeyDown(code, e);
+    }
+
+    @Override
+    public void onBackPressed() {
+        js("A.back()");
+    }
+
+    class Bridge {
+        @JavascriptInterface
+        public void ready() {
+            pageReady = true;
+            js(String.format(Locale.US, "A.onCaps(%b,%b,%b)", stepSensor != null || accelSensor != null, rotSensor != null, pressSensor != null));
+        }
+
+        @JavascriptInterface
+        public void vibrate(int ms) {
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v != null) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+        }
+
+        /** Enregistre un fichier dans Téléchargements/ArianeTopo ; renvoie l'URI ou "" en cas d'erreur. */
+        @JavascriptInterface
+        public String saveFile(String name, String mime, String content) {
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ArianeTopo");
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) return "";
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    os.write(content.getBytes(StandardCharsets.UTF_8));
+                }
+                return uri.toString();
+            } catch (Exception ex) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void share(String uri, String mime) {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType(mime);
+                i.putExtra(Intent.EXTRA_STREAM, Uri.parse(uri));
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(i, "Partager la topo"));
+            });
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            runOnUiThread(MainActivity.this::finish);
+        }
+    }
+}
