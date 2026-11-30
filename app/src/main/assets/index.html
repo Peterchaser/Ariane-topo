@@ -447,11 +447,24 @@ function draw() {
   // Trace brute du téléphone
   cx.strokeStyle = COL.track; cx.lineWidth = 1; cx.setLineDash([2, 3]);
   S.shots.forEach(sh => {
-    if (!sh.track || !G.pos[sh.from] || view.mode === "coupe") return;
+    if (!sh.track || !G.pos[sh.from]) return;
     const o = G.pos[sh.from]; cx.beginPath();
-    sh.track.forEach((t, i) => { const s = toScreen(proj([o[0] + t[0], o[1] + t[1], o[2] + t[2]], 0)); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); });
+    let ext = G.ext[sh.from] || 0, prev = null;
+    sh.track.forEach((t, i) => {
+      // en coupe : abscisse = distance horizontale parcourue le long de la trace
+      if (prev) ext += Math.hypot(t[0] - prev[0], t[1] - prev[1]);
+      prev = t;
+      const s = toScreen(proj([o[0] + t[0], o[1] + t[1], o[2] + t[2]], ext));
+      i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]);
+    });
     cx.stroke();
   });
+  // trace du segment en cours
+  if (L.track.length > 1 && G.pos[L.from]) {
+    const o = G.pos[L.from]; let ext = G.ext[L.from] || 0, prev = null; cx.beginPath();
+    L.track.forEach((t, i) => { if (prev) ext += Math.hypot(t[0] - prev[0], t[1] - prev[1]); prev = t; const s = toScreen(proj([o[0] + t[0], o[1] + t[1], o[2] + t[2]], ext)); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); });
+    cx.stroke();
+  }
   cx.setLineDash([]);
 
   // Squelette
