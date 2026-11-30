@@ -91,9 +91,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         root.setBackgroundColor(0xFF14161A);
         root.addView(web);
         root.setOnApplyWindowInsetsListener((v, in) -> {
-            android.graphics.Insets b = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            android.graphics.Insets bars = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
             android.graphics.Insets ime = in.getInsets(android.view.WindowInsets.Type.ime());
-            v.setPadding(b.left, b.top, b.right, Math.max(b.bottom, ime.bottom));
+            v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
             return android.view.WindowInsets.CONSUMED;
         });
         setContentView(root);
