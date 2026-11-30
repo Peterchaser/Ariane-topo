@@ -168,7 +168,7 @@ function newSurvey(name) {
 }
 let S = null;      // topo en cours
 let L = null;      // état du lever en direct
-function freshLive(from) { return { from, x: 0, y: 0, z: 0, steps: 0, track: [[0, 0, 0]], altRef: sens.alt, paused: L ? L.paused : false }; }
+function freshLive(from) { return { from, x: 0, y: 0, z: 0, steps: 0, stairSteps: 0, hw0: sens.hwTotal || 0, track: [[0, 0, 0]], altRef: sens.alt, paused: L ? L.paused : false }; }
 
 /* ---------- Capteurs ---------- */
 const sens = { head: null, pitch: 0, headAcc: -1, magAcc: -1, alt: null, caps: { step: !NATIVE ? false : null, rot: null, baro: null }, stepSeen: false };
@@ -176,7 +176,8 @@ let calib = null; // étalonnage du pas en cours
 
 const A = window.A = {
   onCaps(step, rot, baro) { sens.caps = { step, rot, baro }; updateChips(); },
-  onRot(h, p, acc, magAcc) { sens.head = h; sens.pitch = p; sens.headAcc = acc; sens.magAcc = magAcc; scheduleLive(); },
+  onRot(h, p, acc, magAcc, disturbed) { sens.head = h; sens.pitch = p; sens.headAcc = acc; sens.magAcc = magAcc; sens.magDist = !!disturbed; scheduleLive(); },
+  onHw(n) { sens.hwTotal = n; },
   onPress(hPa) {
     const alt = 44330 * (1 - Math.pow(hPa / 1013.25, 1 / 5.255));
     if (sens.alt == null && L && L.altRef == null) L.altRef = alt;
@@ -188,7 +189,11 @@ const A = window.A = {
     sens.stepSeen = true; sens.stepSrc = src || sens.stepSrc; sens.stepCount = (sens.stepCount || 0) + n; updateChips();
     if (calib && calib.running) { calib.steps += n; renderCalib(); return; }
     if (!L || L.paused || sens.head == null) return;
-    const sl = prefs.stepLen, h = sens.head * D2R;
+    // Escalier : si l'altitude change de plus de 9 cm par pas, la foulée horizontale est bien plus courte (giron ≈ 30 cm)
+    let sl = prefs.stepLen;
+    const tr = L.track, k = Math.min(4, tr.length - 1);
+    if (k >= 2 && L.altRef != null && Math.abs(L.z - tr[tr.length - 1 - k][2]) / k > 0.09) { sl = Math.min(sl, 0.3); L.stairSteps = (L.stairSteps || 0) + 1; }
+    const h = sens.head * D2R;
     for (let i = 0; i < n; i++) { L.x += sl * Math.sin(h); L.y += sl * Math.cos(h); L.steps++; }
     L.track.push([L.x, L.y, L.z]);
     scheduleLive(); saveSoon();
@@ -257,7 +262,7 @@ function addStation(opts = {}) {
   const id = S.nextId++;
   const st = { id, name: String(id), note: "", lrud: null };
   S.stations.push(st);
-  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
+  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, stairSteps: opts.manual ? 0 : (L.stairSteps || 0), hwSteps: opts.manual ? 0 : (sens.hwTotal || 0) - (L.hw0 || 0), manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
   L = freshLive(id);
   vibrate(60); compute(); save(); renderAll();
   toast(`Station S${st.name} · ${fmt(p.len)} m · ${Math.round(norm360(p.az + S.decl))}°`);
@@ -383,6 +388,7 @@ function updateChips() {
   const c = sens.caps;
   if (c.rot === false) chip($("#cMag"), "bad", "Cap");
   else if (sens.head == null) chip($("#cMag"), "", "Cap");
+  else if (sens.magDist) chip($("#cMag"), "warn", "Métal");
   else chip($("#cMag"), sens.magAcc >= 3 ? "ok" : sens.magAcc === 2 ? "warn" : "bad", sens.headAcc > 0 ? "±" + Math.round(sens.headAcc) + "°" : "Cap");
   chip($("#cBaro"), c.baro === false ? "bad" : sens.alt != null ? "ok" : "", "Baro");
   chip($("#cStep"), c.step === false ? "bad" : sens.stepSeen ? "ok" : "", sens.stepSeen ? "Pas " + sens.stepCount : "Pas");
@@ -797,7 +803,7 @@ function sheetEditShot(sid) {
   const sh = S.shots.find(s => s.id === sid), p = shotPolar(sh.dx, sh.dy, sh.dz);
   openSheet(`
     <h2>Visée S${esc(stationById(sh.from).name)} → S${esc(stationById(sh.to).name)}</h2>
-    <p class="hint">${sh.manual ? "Visée manuelle." : `Estimée sur ${sh.steps} pas de ${fmt(prefs.stepLen, 2)} m.`} Corrige si tu as mesuré.</p>
+    <p class="hint">${sh.manual ? "Visée manuelle." : `Estimée sur ${sh.steps} pas${sh.stairSteps ? ` (dont ${sh.stairSteps} en escalier)` : ""}${sh.hwSteps ? ` · podomètre du téléphone : ${sh.hwSteps}` : ""}.`} Corrige si tu as mesuré.</p>
     <div class="row">
       <div class="field"><label for="eLen">Longueur (m)</label><input id="eLen" inputmode="decimal" value="${fmt(p.len, 2)}"></div>
       <div class="field"><label for="eAz">Cap (° vrai)</label><input id="eAz" inputmode="decimal" value="${fmt(norm360(p.az + S.decl), 1)}"></div>

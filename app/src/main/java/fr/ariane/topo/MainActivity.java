@@ -38,7 +38,12 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private WebView web;
     private SensorManager sm;
-    private Sensor stepSensor, rotSensor, pressSensor, accelSensor;
+    private Sensor stepSensor, rotSensor, pressSensor, accelSensor, gameSensor, magSensor;
+    // Cap hybride : gyroscope (rotation de jeu, insensible au métal) + correction lente par la boussole
+    private double magHead = Double.NaN, offX = 1, offY = 0, validMagSec = 0;
+    private double bMag = 0, bSlow = 0;
+    private long lastGameNs = 0;
+    private boolean magDisturbed = false;
     private boolean pageReady = false;
 
     // Orientation courante
@@ -101,6 +106,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         sm = (SensorManager) getSystemService(SENSOR_SERVICE);
         stepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
         rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        gameSensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        magSensor = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
         pressSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE);
         accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
 
@@ -119,6 +126,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (stepSensor != null && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED)
             sm.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_FASTEST);
         if (rotSensor != null) sm.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
+        if (gameSensor != null) sm.registerListener(this, gameSensor, SensorManager.SENSOR_DELAY_GAME);
+        if (magSensor != null) sm.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_GAME);
         if (pressSensor != null) sm.registerListener(this, pressSensor, SensorManager.SENSOR_DELAY_UI);
         if (accelSensor != null) sm.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
     }
@@ -163,29 +172,42 @@ public class MainActivity extends Activity implements SensorEventListener {
     public void onSensorChanged(SensorEvent e) {
         int t = e.sensor.getType();
         if (t == Sensor.TYPE_STEP_DETECTOR) {
+            // Podomètre matériel : seulement compté pour comparaison (sur le S25 il est peu fiable)
             hwSteps++;
-            lastHwWallMs = System.currentTimeMillis();
-            // Les pas matériels peuvent arriver en paquet, en retard : on ignore ceux déjà comptés par l'accéléromètre
-            if (e.timestamp > lastStepNs + 250_000_000L) { lastStepNs = e.timestamp; js("A.onStep(1,'podomètre')"); }
+            js("A.onHw(" + hwSteps + ")");
+        } else if (t == Sensor.TYPE_MAGNETIC_FIELD) {
+            bMag = Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+            bSlow = bSlow == 0 ? bMag : bSlow * 0.98 + bMag * 0.02;
+            // Champ terrestre : 25 à 65 µT. En dehors, ou s'il varie vite, la boussole est perturbée (métal, câbles…)
+            magDisturbed = bMag < 25 || bMag > 70 || Math.abs(bMag - bSlow) > 6;
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             float[] R = new float[9];
             SensorManager.getRotationMatrixFromVector(R, e.values);
-            // Axe Y du téléphone (haut de l'écran) en coordonnées monde (X=Est, Y=Nord, Z=Haut)
-            float yx = R[1], yy = R[4], yz = R[7];
-            // Axe -Z (dos du téléphone / caméra) si le téléphone est tenu debout
-            float zx = -R[2], zy = -R[5], zz = -R[8];
-            float vx, vy, vz;
-            if (Math.abs(yz) < 0.75f) { vx = yx; vy = yy; vz = yz; } else { vx = zx; vy = zy; vz = zz; }
-            double h = Math.toDegrees(Math.atan2(vx, vy));
-            if (h < 0) h += 360;
-            heading = (float) h;
-            pitch = (float) Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, vz))));
+            double[] hp = axisHeading(R);
+            magHead = hp[0];
             if (e.values.length > 4 && e.values[4] > 0) headAcc = (float) Math.toDegrees(e.values[4]);
-            long now = System.currentTimeMillis();
-            if (now - lastRotPush > 100) {
-                lastRotPush = now;
-                js(String.format(Locale.US, "A.onRot(%.2f,%.2f,%.1f,%d)", heading, pitch, headAcc, magAccuracy));
+            if (gameSensor == null) { heading = (float) hp[0]; pitch = (float) hp[1]; pushRot(); }
+        } else if (t == Sensor.TYPE_GAME_ROTATION_VECTOR) {
+            float[] R = new float[9];
+            SensorManager.getRotationMatrixFromVector(R, e.values);
+            double[] hp = axisHeading(R);
+            double dt = lastGameNs == 0 ? 0 : Math.min(0.2, (e.timestamp - lastGameNs) / 1e9);
+            lastGameNs = e.timestamp;
+            if (!Double.isNaN(magHead)) {
+                double diff = Math.toRadians(magHead - hp[0]);
+                double k;
+                if (validMagSec < 3) k = Math.min(1, dt / 0.5);          // démarrage : on cale vite le nord
+                else if (magDisturbed) k = 0;                             // boussole perturbée : on suit le gyroscope seul
+                else k = dt / 45.0;                                       // sinon correction lente de la dérive du gyroscope
+                if (!magDisturbed || validMagSec < 3) validMagSec += dt;
+                offX = offX * (1 - k) + Math.cos(diff) * k;
+                offY = offY * (1 - k) + Math.sin(diff) * k;
             }
+            double h = hp[0] + Math.toDegrees(Math.atan2(offY, offX));
+            h = ((h % 360) + 360) % 360;
+            heading = (float) h;
+            pitch = (float) hp[1];
+            pushRot();
         } else if (t == Sensor.TYPE_PRESSURE) {
             double p = e.values[0];
             pressure = pressure == 0 ? p : pressure * 0.85 + p * 0.15;
@@ -202,11 +224,29 @@ public class MainActivity extends Activity implements SensorEventListener {
             double now = e.timestamp / 1e9;
             if (!above && accSmooth > accAvg + 0.7 && now - lastPeakT > 0.28) {
                 above = true; lastPeakT = now; accSteps++;
-                boolean hwAlive = System.currentTimeMillis() - lastHwWallMs < 3000;
-                if (!hwAlive && e.timestamp > lastStepNs + 280_000_000L) { lastStepNs = e.timestamp; js("A.onStep(1,'accéléromètre')"); }
+                js("A.onStep(1,'accéléromètre')");
             } else if (above && accSmooth < accAvg + 0.1) {
                 above = false;
             }
+        }
+    }
+
+    /** Cap et inclinaison de l'axe de visée : haut de l'écran (téléphone à plat) ou caméra arrière (téléphone debout). */
+    private static double[] axisHeading(float[] R) {
+        float yx = R[1], yy = R[4], yz = R[7];
+        float zx = -R[2], zy = -R[5], zz = -R[8];
+        float vx, vy, vz;
+        if (Math.abs(yz) < 0.75f) { vx = yx; vy = yy; vz = yz; } else { vx = zx; vy = zy; vz = zz; }
+        double h = Math.toDegrees(Math.atan2(vx, vy));
+        if (h < 0) h += 360;
+        return new double[]{h, Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, vz))))};
+    }
+
+    private void pushRot() {
+        long now = System.currentTimeMillis();
+        if (now - lastRotPush > 100) {
+            lastRotPush = now;
+            js(String.format(Locale.US, "A.onRot(%.2f,%.2f,%.1f,%d,%b)", heading, pitch, headAcc, magAccuracy, magDisturbed));
         }
     }
 
