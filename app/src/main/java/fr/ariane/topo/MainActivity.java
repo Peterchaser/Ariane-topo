@@ -49,8 +49,11 @@ public class MainActivity extends Activity implements SensorEventListener {
     private double pressure = 0;
     private long lastPressPush = 0;
     // Détection de pas de secours (accéléromètre)
-    private double accAvg = 9.81, lastPeakT = 0;
+    private double accAvg = 9.81, accSmooth = 9.81, lastPeakT = 0;
     private boolean above = false;
+    // Choix de la source des pas : podomètre matériel s'il fonctionne, sinon détection maison
+    private long lastStepNs = 0, lastHwWallMs = 0;
+    private int hwSteps = 0, accSteps = 0;
 
     private ValueCallback<Uri[]> fileCb;
     private static final int REQ_FILE = 42;
@@ -83,13 +86,23 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         });
         web.loadUrl("file:///android_asset/index.html");
-        setContentView(web);
+        // Android 15 affiche l'appli bord à bord : on décale la page sous la barre d'état et au-dessus de la barre de navigation
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFF14161A);
+        root.addView(web);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            android.graphics.Insets b = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            android.graphics.Insets ime = in.getInsets(android.view.WindowInsets.Type.ime());
+            v.setPadding(b.left, b.top, b.right, Math.max(b.bottom, ime.bottom));
+            return android.view.WindowInsets.CONSUMED;
+        });
+        setContentView(root);
 
         sm = (SensorManager) getSystemService(SENSOR_SERVICE);
         stepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
         rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         pressSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE);
-        if (stepSensor == null) accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
 
         if (checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, 1);
@@ -139,7 +152,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     public void onSensorChanged(SensorEvent e) {
         int t = e.sensor.getType();
         if (t == Sensor.TYPE_STEP_DETECTOR) {
-            js("A.onStep(1)");
+            hwSteps++;
+            lastHwWallMs = System.currentTimeMillis();
+            // Les pas matériels peuvent arriver en paquet, en retard : on ignore ceux déjà comptés par l'accéléromètre
+            if (e.timestamp > lastStepNs + 250_000_000L) { lastStepNs = e.timestamp; js("A.onStep(1,'podomètre')"); }
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             float[] R = new float[9];
             SensorManager.getRotationMatrixFromVector(R, e.values);
@@ -168,12 +184,16 @@ public class MainActivity extends Activity implements SensorEventListener {
                 js(String.format(Locale.US, "A.onPress(%.4f)", pressure));
             }
         } else if (t == Sensor.TYPE_ACCELEROMETER) {
+            // Détection de pas par pics d'accélération (lissée, seuil au-dessus de la moyenne, hystérésis)
             double m = Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
-            accAvg = accAvg * 0.98 + m * 0.02;
+            accSmooth = accSmooth * 0.75 + m * 0.25;
+            accAvg = accAvg * 0.98 + accSmooth * 0.02;
             double now = e.timestamp / 1e9;
-            if (!above && m > accAvg + 1.6 && now - lastPeakT > 0.3) {
-                above = true; lastPeakT = now; js("A.onStep(1)");
-            } else if (above && m < accAvg) {
+            if (!above && accSmooth > accAvg + 0.7 && now - lastPeakT > 0.28) {
+                above = true; lastPeakT = now; accSteps++;
+                boolean hwAlive = System.currentTimeMillis() - lastHwWallMs < 3000;
+                if (!hwAlive && e.timestamp > lastStepNs + 280_000_000L) { lastStepNs = e.timestamp; js("A.onStep(1,'accéléromètre')"); }
+            } else if (above && accSmooth < accAvg + 0.1) {
                 above = false;
             }
         }
@@ -203,7 +223,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         @JavascriptInterface
         public void ready() {
             pageReady = true;
-            js(String.format(Locale.US, "A.onCaps(%b,%b,%b)", stepSensor != null || accelSensor != null, rotSensor != null, pressSensor != null));
+            js(String.format(Locale.US, "A.onCaps(%b,%b,%b)", accelSensor != null, rotSensor != null, pressSensor != null));
         }
 
         @JavascriptInterface

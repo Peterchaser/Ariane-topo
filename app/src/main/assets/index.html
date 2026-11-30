@@ -118,7 +118,7 @@ tr.tap:active td{background:var(--line)}
 
   <div id="actions">
     <button id="station" type="button">STATION <span id="stNext">→ S1</span></button>
-    <button class="act" id="aPause" type="button"><em>⏸</em>Pause</button>
+    <button class="act" id="aPause" type="button"><em>❚❚</em>Pause</button>
     <button class="act" id="aManual" type="button"><em>◎</em>Visée<br>manuelle</button>
     <button class="act" id="aDims" type="button"><em>⬚</em>Section<br>&amp; note</button>
     <button class="act" id="aMore" type="button"><em>⑂</em>Boucle<br>/ branche</button>
@@ -184,8 +184,8 @@ const A = window.A = {
     if (L && L.altRef != null) L.z = alt - L.altRef;
     scheduleLive();
   },
-  onStep(n) {
-    sens.stepSeen = true;
+  onStep(n, src) {
+    sens.stepSeen = true; sens.stepSrc = src || sens.stepSrc; sens.stepCount = (sens.stepCount || 0) + n; updateChips();
     if (calib && calib.running) { calib.steps += n; renderCalib(); return; }
     if (!L || L.paused || sens.head == null) return;
     const sl = prefs.stepLen, h = sens.head * D2R;
@@ -374,7 +374,7 @@ function renderLive() {
   $("#stNext").textContent = "→ S" + S.nextId;
   $("#paused").hidden = !L.paused;
   $("#aPause").classList.toggle("on", L.paused);
-  $("#aPause").innerHTML = L.paused ? "<em>▶</em>Reprendre" : "<em>⏸</em>Pause";
+  $("#aPause").innerHTML = L.paused ? "<em>▶\uFE0E</em>Reprendre" : "<em>❚❚</em>Pause";
   updateChips();
   if (sheetLive) sheetLive();
 }
@@ -385,7 +385,7 @@ function updateChips() {
   else if (sens.head == null) chip($("#cMag"), "", "Cap");
   else chip($("#cMag"), sens.magAcc >= 3 ? "ok" : sens.magAcc === 2 ? "warn" : "bad", sens.headAcc > 0 ? "±" + Math.round(sens.headAcc) + "°" : "Cap");
   chip($("#cBaro"), c.baro === false ? "bad" : sens.alt != null ? "ok" : "", "Baro");
-  chip($("#cStep"), c.step === false ? "bad" : sens.stepSeen ? "ok" : "", "Pas");
+  chip($("#cStep"), c.step === false ? "bad" : sens.stepSeen ? "ok" : "", sens.stepSeen ? "Pas " + sens.stepCount : "Pas");
 }
 function renderAll() {
   $("#tname").textContent = S.name;
