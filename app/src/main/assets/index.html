@@ -473,7 +473,8 @@ function exportCSV() {
   legs().forEach(({ sh, p, from, to, lrud, last }) => { const d = lrud || ["", "", "", ""]; out.push([from, to, fmt(p.len, 2), fmt(p.az, 1), fmt(p.clino, 1), ...d.map(v => v === "" ? "" : fmt(v, 1)), last ? (sh.note || "").replace(/;/g, ",") : "intermédiaire"].join(";")); });
   return { name: safeName(S.name) + ".csv", mime: "text/csv", text: "﻿" + out.join("\n") };
 }
-function exportJSON() { return { name: safeName(S.name) + ".ariane.json", mime: "application/json", text: JSON.stringify(S, null, 1) }; }
+// la sauvegarde inclut le tronçon en cours (pas encore fermé par une station)
+function exportJSON() { return { name: safeName(S.name) + ".ariane.json", mime: "application/json", text: JSON.stringify(Object.assign({}, S, { live: L }), null, 1) }; }
 function doExport(f, share) {
   if (NATIVE) {
     const uri = Android.saveFile(f.name, f.mime, f.text);
@@ -668,6 +669,21 @@ function sheetGps() {
   });
   const gl = (g.pts || []).reduce((a, q, i, arr) => i && q && arr[i - 1] ? a + Math.hypot(q[0] - arr[i - 1][0], q[1] - arr[i - 1][1]) : a, 0);
   const lastR = rowsG[rowsG.length - 1];
+  // Écart entre les deux courbes : pour chaque point GPS, distance au point le plus proche de la trace du lever
+  const segs = [];
+  const addTrack = (from, track) => {
+    if (!track || !G.pos[from]) return; const o = G.pos[from];
+    const q = track.map(t => trueXY(o[0] + t[0], o[1] + t[1]));
+    for (let i = 1; i < q.length; i++) segs.push([q[i - 1], q[i]]);
+  };
+  S.shots.forEach(sh => addTrack(sh.from, sh.track));
+  addTrack(L.from, L.track);
+  const dSeg = (p, a, b) => { const ab = [b[0] - a[0], b[1] - a[1]], l2 = ab[0] ** 2 + ab[1] ** 2 || 1e-9, u = Math.max(0, Math.min(1, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2)); return Math.hypot(p[0] - a[0] - u * ab[0], p[1] - a[1] - u * ab[1]); };
+  const dev = segs.length ? (g.pts || []).filter(Boolean).map(q => Math.min(...segs.map(([a, b]) => dSeg(q, a, b)))) : [];
+  const devMean = dev.length ? dev.reduce((a, b) => a + b, 0) / dev.length : null, devMax = dev.length ? Math.max(...dev) : null;
+  const lp = livePos(), lt = trueXY(lp[0], lp[1]), gNow = sens.gpsNow && Date.now() - sens.gpsT < 5000 ? sens.gpsNow : null;
+  const nowGap = gNow && g.on ? Math.hypot(lt[0] - gNow[0], lt[1] - gNow[1]) : null;
+  const levL = segs.reduce((a, [p, q]) => a + Math.hypot(q[0] - p[0], q[1] - p[1]), 0);
   const declHint = sens.gpsDecl != null && Math.abs(sens.gpsDecl - S.decl) > 1
     ? `<p class="hint" style="color:var(--warn)">Déclinaison calculée ici par le GPS : ${fmt(sens.gpsDecl, 1)}°, ta topo utilise ${fmt(S.decl, 1)}°.</p><button class="btn" id="gDecl" type="button">Utiliser ${fmt(sens.gpsDecl, 1)}°</button>` : "";
   openSheet(`
@@ -675,6 +691,8 @@ function sheetGps() {
     <p class="hint">À utiliser dehors, ciel dégagé. Le GPS lui-même a une erreur de 3 à 10 m (indiquée « ± »). La trace GPS est en bleu clair, les croix montrent où le GPS place chaque station.</p>
     <button class="btn ${g.on ? "" : "primary"}" id="gToggle" type="button">${g.on ? "Arrêter le GPS" : "Démarrer le GPS de comparaison"}</button>
     ${declHint}
+    ${nowGap != null ? `<div class="row"><div class="big">${fmt(nowGap, 1)} m<small>écart actuel lever / GPS</small></div><div class="big">± ${Math.round(gNow[2])} m<small>précision GPS</small></div></div>` : ""}
+    ${devMean != null ? `<p class="hint" style="margin-top:8px">Écart entre les deux courbes : <b>${fmt(devMean, 1)} m</b> en moyenne, ${fmt(devMax, 1)} m au plus. Longueur levée ${fmt(levL, 0)} m.</p>` : ""}
     ${rowsG.length ? `<div class="row"><div class="big">${fmt(lastR.d, 1)} m<small>écart à S${esc(lastR.name)}</small></div><div class="big">${lastR.ext > 0 ? fmt(100 * lastR.d / lastR.ext, 1) + " %" : "—"}<small>du trajet levé</small></div></div>
     <table><thead><tr><th>Station</th><th>Parcouru m</th><th>Écart m</th><th>GPS ±m</th></tr></thead><tbody>
     ${rowsG.map(r => `<tr><td>S${esc(r.name)}</td><td>${fmt(r.ext, 0)}</td><td>${fmt(r.d, 1)}</td><td>${r.acc}</td></tr>`).join("")}</tbody></table>`
@@ -1096,7 +1114,9 @@ $("#fileIn").onchange = e => {
       const s = JSON.parse(r.result);
       if (!s.stations || !s.shots) throw 0;
       if (store.get("ariane.s." + s.id, null)) s.id = "t" + Date.now().toString(36);
-      S = s; L = freshLive(S.stations[S.stations.length - 1].id); compute(); save(); renderAll(); closeSheet(); toast("Sauvegarde ouverte : " + S.name);
+      const live = s.live; delete s.live;
+      S = s; L = live && s.stations.some(st => st.id === live.from) ? Object.assign(freshLive(live.from), live, { altRef: sens.alt, z: 0 }) : freshLive(S.stations[S.stations.length - 1].id);
+      compute(); save(); renderAll(); closeSheet(); toast("Sauvegarde ouverte : " + S.name);
     } catch (x) { toast("Ce fichier n'est pas une sauvegarde Ariane Topo"); }
   };
   r.readAsText(f); e.target.value = "";
