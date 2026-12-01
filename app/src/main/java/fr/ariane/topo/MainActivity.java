@@ -144,9 +144,11 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onActivityResult(int req, int res, Intent data) {
         if (req == REQ_AR) {
             if (res == RESULT_OK && data != null) {
-                js(String.format(Locale.US, "A.onArShot(%.3f,%.1f,%.2f,%.3f,null)",
+                String track = data.getStringExtra(ArShotActivity.EXTRA_TRACK);
+                js(String.format(Locale.US, "A.onArShot(%.3f,%.1f,%.2f,%.3f,null,%s)",
                         data.getDoubleExtra(ArShotActivity.EXTRA_LEN, 0), data.getDoubleExtra(ArShotActivity.EXTRA_AZ, -1),
-                        data.getDoubleExtra(ArShotActivity.EXTRA_PITCH, 0), data.getDoubleExtra(ArShotActivity.EXTRA_SPREAD, 0)));
+                        data.getDoubleExtra(ArShotActivity.EXTRA_PITCH, 0), data.getDoubleExtra(ArShotActivity.EXTRA_SPREAD, 0),
+                        track == null ? "null" : track));
             } else if (data != null && data.getStringExtra(ArShotActivity.EXTRA_ERROR) != null) {
                 String msg = data.getStringExtra(ArShotActivity.EXTRA_ERROR).replace("\\", "").replace("'", "’");
                 js("A.onArShot(null,0,0,0,'" + msg + "')");
@@ -328,8 +330,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         @JavascriptInterface
-        public void startArShot() {
-            runOnUiThread(() -> startActivityForResult(new Intent(MainActivity.this, ArShotActivity.class), REQ_AR));
+        public void startArShot(String mode) {
+            runOnUiThread(() -> startActivityForResult(new Intent(MainActivity.this, ArShotActivity.class).putExtra(ArShotActivity.EXTRA_MODE, mode), REQ_AR));
         }
 
         @JavascriptInterface

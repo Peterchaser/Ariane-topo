@@ -60,7 +60,18 @@ import javax.microedition.khronos.opengles.GL10;
  */
 public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, SensorEventListener {
 
-    public static final String EXTRA_LEN = "len", EXTRA_AZ = "az", EXTRA_PITCH = "pitch", EXTRA_SPREAD = "spread", EXTRA_ERROR = "error";
+    public static final String EXTRA_LEN = "len", EXTRA_AZ = "az", EXTRA_PITCH = "pitch", EXTRA_SPREAD = "spread", EXTRA_ERROR = "error",
+            EXTRA_MODE = "mode", EXTRA_TRACK = "track";
+
+    // Mode « marche » : la caméra suit le déplacement du téléphone de la station de départ à la suivante
+    private boolean walkMode = true, started = false, lostDuring = false;
+    private volatile Pose lastPose = null;
+    private volatile boolean lastTracking = false;
+    private Pose startPose;
+    private double arOffset = 0; // cap boussole − cap ARCore (degrés)
+    private final ArrayList<float[]> walkPts = new ArrayList<>();
+    private volatile float[] walkNow = null; // {est, nord, haut} depuis le départ
+    private volatile boolean tooFar = false;
 
     private GLSurfaceView glView;
     private Session session;
@@ -162,8 +173,10 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
         okBtn.setEnabled(false);
         okBtn.setAlpha(0.45f);
 
+        walkMode = !"aim".equals(getIntent().getStringExtra(EXTRA_MODE));
         status.setText("Démarrage de la caméra…");
-        hint.setText("Reste sur la station. Vise le point de la station suivante avec le centre de l'écran.");
+        hint.setText(walkMode ? "Tiens le téléphone devant toi, caméra vers l'avant." : "Reste sur la station. Vise un point proche (moins de 5 m) avec le centre de l'écran.");
+        if (walkMode) okBtn.setText("Départ");
         distText.setText("—");
 
         sm = (SensorManager) getSystemService(SENSOR_SERVICE);
@@ -347,10 +360,15 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
         Camera cam = frame.getCamera();
         float[] measure = null;
         String why = null;
-        if (cam.getTrackingState() == TrackingState.TRACKING) {
-            measure = measureCenter(frame, cam);
+        boolean trk = cam.getTrackingState() == TrackingState.TRACKING;
+        lastTracking = trk;
+        if (trk) {
+            lastPose = cam.getPose();
+            if (walkMode) walkFrame(lastPose);
+            else measure = measureCenter(frame, cam);
         } else {
             why = reason(cam.getTrackingFailureReason());
+            if (walkMode && started) lostDuring = true;
         }
         long now = System.currentTimeMillis();
         if (measure != null) {
@@ -362,7 +380,8 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
             final String whyF = why;
             final boolean tracking = cam.getTrackingState() == TrackingState.TRACKING;
             final boolean hit = measure != null;
-            runOnUiThread(() -> updateUi(tracking, hit, whyF));
+            if (walkMode) runOnUiThread(() -> updateWalkUi(tracking, whyF));
+            else runOnUiThread(() -> updateUi(tracking, hit, whyF));
         }
     }
 
@@ -401,7 +420,9 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
         Pose c = cam.getPose(), p = best.getHitPose();
         float dx = p.tx() - c.tx(), dy = p.ty() - c.ty(), dz = p.tz() - c.tz();
         float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (d < 0.2f || d > 30f) return null;
+        // Sans capteur de profondeur, l'estimation n'est fiable que de près
+        tooFar = d > 5.5f;
+        if (d < 0.2f || tooFar) return null;
         float pitch = (float) Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, dy / d)))); // axe Y d'ARCore = verticale
         return new float[]{d, pitch};
     }
@@ -428,16 +449,22 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
 
     private void updateUi(boolean tracking, boolean hit, String why) {
         int n = recent.size();
-        boolean ready = tracking && n >= 8;
+        float[] st0 = n > 0 ? stats() : null;
+        // Mesure stable seulement si les dernières valeurs sont resserrées (± 2 % ou ± 3 cm)
+        boolean stable = st0 != null && st0[2] <= Math.max(0.06f, 0.04f * st0[0]);
+        boolean ready = tracking && n >= 10 && stable;
         if (!tracking) {
             status.setText("Repérage des parois…");
             hint.setText(why);
+        } else if (tooFar && n == 0) {
+            status.setText("Trop loin pour viser");
+            hint.setText("Sans capteur de profondeur, le téléphone ne mesure bien qu'à moins de 5 m. Rapproche-toi, ou utilise la mesure en marchant.");
         } else if (!hit && n == 0) {
             status.setText("Vise la station suivante");
             hint.setText("Le centre de l'écran doit être posé sur une surface : paroi, sol ou repère. Rapproche-toi si c'est trop loin (au-delà de 6 à 8 m, la mesure devient imprécise).");
         } else {
-            status.setText(ready ? "Mesure stable : valide quand tu es prêt" : "Mesure en cours… ne bouge plus");
-            hint.setText(depthOk ? "Garde le centre sur le point visé." : "Ce téléphone ne fournit pas la profondeur : la mesure s'appuie sur les surfaces détectées.");
+            status.setText(ready ? "Mesure stable : valide quand tu es prêt" : stable ? "Mesure en cours… ne bouge plus" : "Mesure instable");
+            hint.setText(stable ? "Garde le centre sur le point visé." : "La distance varie trop : vise une surface avec du relief ou des motifs (pas un mur uni), et éclaire-la.");
         }
         if (n > 0) {
             float[] s = stats();
@@ -453,8 +480,91 @@ public class ArShotActivity extends Activity implements GLSurfaceView.Renderer, 
         okBtn.setAlpha(ready ? 1f : 0.45f);
     }
 
+    // ---------- Mode marche ----------
+    private static double arYaw(Pose p) {
+        float[] z = p.getZAxis();            // la caméra regarde vers −Z
+        return Math.toDegrees(Math.atan2(-z[0], z[2]));
+    }
+
+    /** Vecteur ARCore (x, y, z) → {est, nord, haut} magnétique, grâce à l'écart mesuré au départ. */
+    private float[] toMag(float vx, float vy, float vz) {
+        double o = Math.toRadians(arOffset), e = vx, n = -vz;
+        return new float[]{(float) (e * Math.cos(o) + n * Math.sin(o)), (float) (-e * Math.sin(o) + n * Math.cos(o)), vy};
+    }
+
+    private void walkFrame(Pose p) {
+        if (!started) return;
+        float[] v = toMag(p.tx() - startPose.tx(), p.ty() - startPose.ty(), p.tz() - startPose.tz());
+        walkNow = v;
+        float[] last = walkPts.isEmpty() ? new float[]{0, 0, 0} : walkPts.get(walkPts.size() - 1);
+        if (Math.hypot(Math.hypot(v[0] - last[0], v[1] - last[1]), v[2] - last[2]) > 0.3) {
+            synchronized (walkPts) { walkPts.add(v); }
+        }
+    }
+
+    private void startWalk() {
+        Pose p = lastPose;
+        if (p == null || !lastTracking) return;
+        float[] z = p.getZAxis();
+        if (Math.hypot(z[0], z[2]) < 0.35 || !hasHead) {
+            hint.setText("Tiens le téléphone plus droit, caméra vers l'avant, pour caler la direction.");
+            return;
+        }
+        arOffset = heading() - arYaw(p);
+        startPose = p;
+        synchronized (walkPts) { walkPts.clear(); }
+        lostDuring = false;
+        started = true;
+        okBtn.setText("Arrivée");
+    }
+
+    private void updateWalkUi(boolean tracking, String why) {
+        if (!started) {
+            status.setText(tracking ? "Place-toi sur la station, puis touche Départ" : "Repérage des parois…");
+            hint.setText(tracking ? "Tiens le téléphone devant toi, caméra vers l'avant, puis marche normalement jusqu'à la station suivante en gardant la caméra vers l'avant." : why);
+            distText.setText("—");
+            detailText.setText(hasHead ? String.format(Locale.FRANCE, "cap mag. %.0f°", heading()) : "");
+        } else {
+            float[] v = walkNow;
+            status.setText(tracking ? "Marche jusqu'à la station suivante" : "Suivi perdu !");
+            hint.setText(!tracking ? why + " Reviens lentement en arrière, le suivi peut reprendre."
+                    : lostDuring ? "Le suivi a été perdu en route : la mesure risque d'être fausse." : "Touche Arrivée une fois sur la station.");
+            if (v != null) {
+                double h = Math.hypot(v[0], v[1]);
+                distText.setText(String.format(Locale.FRANCE, "%.2f m", Math.hypot(h, v[2])));
+                double az = (Math.toDegrees(Math.atan2(v[0], v[1])) + 360) % 360;
+                detailText.setText(String.format(Locale.FRANCE, "horiz. %.2f m · dénivelé %+.2f m · cap mag. %.0f°", h, v[2], az));
+            }
+        }
+        reticle.setState(tracking ? (started ? 2 : 1) : 0);
+        boolean en = tracking && (!started || walkNow != null);
+        okBtn.setEnabled(en);
+        okBtn.setAlpha(en ? 1f : 0.45f);
+    }
+
+    private void finishWalk() {
+        float[] v = walkNow;
+        if (v == null) return;
+        double h = Math.hypot(v[0], v[1]), len = Math.hypot(h, v[2]);
+        if (len < 0.2) return;
+        StringBuilder sb = new StringBuilder("[[0,0,0]");
+        synchronized (walkPts) {
+            for (float[] q : walkPts) sb.append(String.format(Locale.US, ",[%.2f,%.2f,%.2f]", q[0], q[1], q[2]));
+        }
+        sb.append(String.format(Locale.US, ",[%.2f,%.2f,%.2f]]", v[0], v[1], v[2]));
+        Intent r = new Intent();
+        r.putExtra(EXTRA_LEN, len);
+        r.putExtra(EXTRA_PITCH, Math.toDegrees(Math.atan2(v[2], h)));
+        r.putExtra(EXTRA_AZ, (Math.toDegrees(Math.atan2(v[0], v[1])) + 360) % 360);
+        r.putExtra(EXTRA_SPREAD, lostDuring ? -1.0 : 0.0);
+        r.putExtra(EXTRA_TRACK, sb.toString());
+        setResult(RESULT_OK, r);
+        finish();
+    }
+
     private void validate() {
-        if (recent.size() < 8) return;
+        if (walkMode) { if (!started) startWalk(); else finishWalk(); return; }
+        if (recent.size() < 10) return;
         float[] s = stats();
         Intent r = new Intent();
         r.putExtra(EXTRA_LEN, (double) s[0]);

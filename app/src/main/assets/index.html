@@ -241,7 +241,7 @@ function rdp(pts, tol) {
 }
 /** Points intermédiaires d'une visée, relatifs à sa station de départ : [{ p:[x,y,z], f }] (f = fraction du parcours). */
 function viaPts(sh) {
-  if (!prefs.via || !sh.track || sh.track.length < 5 || sh.edited || sh.manual) return [];
+  if (!prefs.via || !sh.track || sh.track.length < 5 || sh.edited) return [];
   const key = sh.id + ":" + prefs.viaTol + ":" + sh.track.length + ":" + sh.dx.toFixed(3) + sh.dz.toFixed(3);
   if (viaCache.has(key)) return viaCache.get(key);
   const t = sh.track, n = t.length, W = 6;
@@ -318,7 +318,7 @@ function addStation(opts = {}) {
   const id = S.nextId++;
   const st = { id, name: String(id), note: "", lrud: null };
   S.stations.push(st);
-  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, stairSteps: opts.manual ? 0 : (L.stairSteps || 0), hwSteps: opts.manual ? 0 : (sens.hwTotal || 0) - (L.hw0 || 0), manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2))), t: Date.now() });
+  S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, stairSteps: opts.manual ? 0 : (L.stairSteps || 0), hwSteps: opts.manual ? 0 : (sens.hwTotal || 0) - (L.hw0 || 0), manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.track || (opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2)))), t: Date.now() });
   L = freshLive(id);
   vibrate(60); compute(); save(); renderAll();
   toast(`Station S${st.name} · ${fmt(p.len)} m · ${Math.round(norm360(p.az + S.decl))}°`);
@@ -811,9 +811,11 @@ function sheetManual(pre) {
   const fromCam = !!pre;
   openSheet(`
     <h2>Visée${fromCam ? " caméra" : ""}</h2>
-    ${fromCam ? `<p class="hint">Mesure caméra : <b>${fmt(pre.len, 2)} m</b>, pente ${pre.pitch > 0 ? "+" : ""}${fmt(pre.pitch, 0)}°, stabilité ±${fmt(pre.spread / 2, 2)} m. Vérifie puis ajoute la station.</p>`
-      : `<button class="btn primary" id="mCam" type="button">Mesurer avec la caméra</button>
-    <p class="hint" style="margin-top:8px">Depuis la station, vise la suivante au centre de l'écran : la caméra mesure la distance et la pente (jusqu'à 6 à 8 m environ). Ou remplis à la main ci-dessous, pour un puits ou une étroiture.</p>`}
+    ${fromCam ? `<p class="hint">${pre.track ? "Mesure en marchant" : "Mesure caméra"} : <b>${fmt(pre.len, 2)} m</b>, pente ${pre.pitch > 0 ? "+" : ""}${fmt(pre.pitch, 0)}°${pre.track ? "" : `, stabilité ±${fmt(pre.spread / 2, 2)} m`}. Vérifie puis ajoute la station.</p>${pre.spread < 0 ? `<p class="hint" style="color:var(--warn)">Le suivi de la caméra a été perdu en route : vérifie cette mesure.</p>` : ""}`
+      : `<button class="btn primary" id="mWalk" type="button">Mesurer en marchant (caméra)</button>
+    <p class="hint" style="margin-top:8px">Touche Départ sur la station, marche jusqu'à la suivante en gardant la caméra vers l'avant, puis touche Arrivée. Distance, pente et trajet viennent du suivi de la caméra.</p>
+    <button class="btn" id="mCam" type="button">Viser un point proche (moins de 5 m)</button>
+    <p class="hint" style="margin-top:8px">Ou remplis à la main ci-dessous, pour un puits ou une étroiture.</p>`}
     <div class="row"><div class="big" id="mCap">—<small>cap</small></div><div class="big" id="mPit">—<small>pente</small></div></div>
     <button class="btn" id="mGrab" type="button">${fromCam ? "Recapturer cap et pente à la boussole" : "Capturer cap et pente"}</button>
     <div class="row">
@@ -828,10 +830,12 @@ function sheetManual(pre) {
       $("#mCap").innerHTML = (c ? Math.round(norm360(c[0] + S.decl)) + "°" : "—") + `<small>cap ${cap ? (fromCam ? "mesuré" : "capturé") : "en direct"}</small>`;
       $("#mPit").innerHTML = (c ? (c[1] > 0 ? "+" : "") + Math.round(c[1]) + "°" : "—") + `<small>pente ${cap ? (fromCam ? "mesurée" : "capturée") : "en direct"}</small>`;
     });
-  if ($("#mCam")) $("#mCam").onclick = () => {
-    if (NATIVE && Android.startArShot) { closeSheet(); Android.startArShot(); }
-    else { toast("Démo : mesure caméra simulée"); sheetManual({ len: 5.84, az: norm360((sens.head ?? 0) + 3), pitch: -7, spread: 0.06 }); }
+  const startAr = mode => {
+    if (NATIVE && Android.startArShot) { closeSheet(); Android.startArShot(mode); }
+    else { toast("Démo : mesure caméra simulée"); sheetManual({ len: 5.84, az: norm360((sens.head ?? 0) + 3), pitch: -7, spread: 0.06, track: mode === "walk" ? [[0, 0, 0], [1.2, 2.1, -0.2], [1.6, 4.3, -0.5], [1.1, 5.6, -0.7]] : null }); }
   };
+  if ($("#mCam")) $("#mCam").onclick = () => startAr("aim");
+  if ($("#mWalk")) $("#mWalk").onclick = () => startAr("walk");
   $("#mGrab").onclick = () => { if (sens.head == null) { toast("Boussole indisponible"); return; } cap = [sens.head, sens.pitch]; vibrate(40); sheetLive(); $("#mGrab").textContent = "Recapturer"; };
   $("#mAdd").onclick = () => {
     const len = num($("#mLen").value);
@@ -842,16 +846,18 @@ function sheetManual(pre) {
     let dz = num($("#mDz").value), H;
     if (dz != null) { dz = Math.max(-len, Math.min(len, dz)); H = Math.sqrt(len * len - dz * dz); } else { dz = len * Math.sin(pit * D2R); H = len * Math.cos(pit * D2R); }
     const note = $("#mNote")?.value || "";
+    // la trace de la caméra n'est gardée que si la mesure n'a pas été modifiée
+    const keepTrack = pre && pre.track && Math.abs(len - pre.len) < 0.01 && !$("#mBack").checked && num($("#mDz").value) == null && cap && cap[0] === pre.az;
     closeSheet();
-    addStation({ manual: true, src: fromCam ? "caméra" : "manuel", vec: [H * Math.sin(az * D2R), H * Math.cos(az * D2R), dz], note });
+    addStation({ manual: true, src: fromCam ? "caméra" : "manuel", vec: [H * Math.sin(az * D2R), H * Math.cos(az * D2R), dz], note, track: keepTrack ? pre.track : null });
   };
 }
 /* Retour de l'écran de visée caméra (appli Android) */
-A.onArShot = (len, az, pitch, spread, err) => {
+A.onArShot = (len, az, pitch, spread, err, track) => {
   if (err) { toast(err); return; }
   if (len == null) return;
   if (az < 0) toast("Boussole indisponible pendant la mesure : capture le cap avant d'ajouter");
-  sheetManual({ len, az, pitch, spread });
+  sheetManual({ len, az, pitch, spread, track: Array.isArray(track) ? track : null });
 };
 
 /* Section (gauche/droite/haut/bas) et note de la station courante */
