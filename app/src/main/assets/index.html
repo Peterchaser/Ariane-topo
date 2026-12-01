@@ -152,7 +152,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
-const prefs = Object.assign({ stepLen: 0.7, decl: 2.0, carry: 0 }, store.get("ariane.prefs", {}));
+const prefs = Object.assign({ stepLen: 0.7, decl: 2.0, carry: 0, via: true, viaTol: 1.5 }, store.get("ariane.prefs", {}));
 const CARRY = ["En main, haut du téléphone vers l'avant", "Sur la poitrine, écran vers l'extérieur", "Sur la poitrine, écran vers moi"];
 
 function newSurvey(name) {
@@ -218,6 +218,58 @@ function shotPolar(dx, dy, dz) {
   const H = Math.hypot(dx, dy);
   return { len: Math.hypot(H, dz), H, az: norm360(Math.atan2(dx, dy) / D2R), clino: Math.atan2(dz, H) / D2R };
 }
+/* ---------- Stations intermédiaires tirées de la trace ----------
+   La trace pas à pas est lissée (altitude : moyenne glissante sur ±6 pas), recalée pour finir exactement
+   sur la visée, puis simplifiée (Douglas-Peucker) : on garde les virages qui s'écartent de plus de
+   « viaTol » mètres de la ligne droite. Ces points deviennent des stations intermédiaires. */
+const viaCache = new Map();
+function rdp(pts, tol) {
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop(); let best = -1, bi = -1;
+    const A = pts[a], B = pts[b], ab = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], L2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1e-9;
+    for (let i = a + 1; i < b; i++) {
+      const P = pts[i], ap = [P[0] - A[0], P[1] - A[1], P[2] - A[2]];
+      const u = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / L2));
+      const d = Math.hypot(ap[0] - u * ab[0], ap[1] - u * ab[1], ap[2] - u * ab[2]);
+      if (d > best) { best = d; bi = i; }
+    }
+    if (best > tol) { keep[bi] = 1; stack.push([a, bi], [bi, b]); }
+  }
+  return [...keep.keys()].filter(i => keep[i]);
+}
+/** Points intermédiaires d'une visée, relatifs à sa station de départ : [{ p:[x,y,z], f }] (f = fraction du parcours). */
+function viaPts(sh) {
+  if (!prefs.via || !sh.track || sh.track.length < 5 || sh.edited || sh.manual) return [];
+  const key = sh.id + ":" + prefs.viaTol + ":" + sh.track.length + ":" + sh.dx.toFixed(3) + sh.dz.toFixed(3);
+  if (viaCache.has(key)) return viaCache.get(key);
+  const t = sh.track, n = t.length, W = 6;
+  const sm = t.map((q, i) => { let a = 0, c = 0; for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) { a += t[j][2]; c++; } return [q[0], q[1], a / c]; });
+  const z0 = sm[0][2]; sm.forEach(q => q[2] -= z0);
+  const e = sm[n - 1], vec = [sh.dx, sh.dy, sh.dz];
+  const pts = sm.map((q, i) => { const f = i / (n - 1); return [q[0] + (vec[0] - e[0]) * f, q[1] + (vec[1] - e[1]) * f, q[2] + (vec[2] - e[2]) * f]; });
+  const cum = [0]; for (let i = 1; i < n; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
+  const tot = cum[n - 1] || 1;
+  const res = rdp(pts, prefs.viaTol).slice(1, -1).map(i => ({ p: pts[i], f: cum[i] / tot }));
+  viaCache.set(key, res);
+  return res;
+}
+/** Points du squelette d'une visée en coordonnées monde (départ, intermédiaires, arrivée). */
+function shotPath(sh) {
+  const a = G.pos[sh.from], b = G.pos[sh.to], c = sh.corr || [0, 0, 0];
+  return [a, ...viaPts(sh).map(({ p, f }) => [a[0] + p[0] + c[0] * f, a[1] + p[1] + c[1] * f, a[2] + p[2] + c[2] * f]), b];
+}
+/** Longueur horizontale d'une visée en suivant ses stations intermédiaires. */
+function shotHLen(sh) {
+  const v = shotVec(sh), via = viaPts(sh);
+  if (!via.length) return Math.hypot(v[0], v[1]);
+  const q = [[0, 0], ...via.map(o => o.p), [v[0], v[1]]]; let l = 0;
+  for (let i = 1; i < q.length; i++) l += Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]);
+  return l;
+}
+const viaName = (sh, i) => `${stationById(sh.from).name}_${stationById(sh.to).name}_${i}`;
+
 function stationById(id) { return S.stations.find(s => s.id === id); }
 function label(id) { const s = stationById(id); return s ? "S" + s.name : "?"; }
 
@@ -235,7 +287,7 @@ function compute() {
       if (pos[b]) continue;
       const v = shotVec(sh);
       pos[b] = [pos[a][0] + dir * v[0], pos[a][1] + dir * v[1], pos[a][2] + dir * v[2]];
-      ext[b] = ext[a] + Math.hypot(v[0], v[1]);
+      ext[b] = ext[a] + shotHLen(sh);
       q.push(b);
     }
   }
@@ -359,11 +411,25 @@ const safeName = s => (s || "topo").normalize("NFD").replace(/[̀-ͯ]/g, "").rep
 function rows() {
   return S.shots.map(sh => { const p = shotPolar(sh.dx, sh.dy, sh.dz); return { sh, p, from: stationById(sh.from), to: stationById(sh.to) }; });
 }
+/** Visées à exporter, stations intermédiaires comprises (valeurs mesurées, sans compensation). */
+function legs() {
+  const out = [];
+  S.shots.forEach(sh => {
+    const from = stationById(sh.from), to = stationById(sh.to), via = viaPts(sh);
+    const pts = [[0, 0, 0], ...via.map(o => o.p), [sh.dx, sh.dy, sh.dz]];
+    const names = [from.name, ...via.map((_, i) => viaName(sh, i + 1)), to.name];
+    for (let i = 1; i < pts.length; i++) {
+      const d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]];
+      out.push({ sh, from: names[i - 1], to: names[i], p: shotPolar(...d), last: i === pts.length - 1, lrud: i === pts.length - 1 ? to.lrud : null, sub: via.length > 0 });
+    }
+  });
+  return out;
+}
 function exportSurvex() {
   const n = safeName(S.name), out = [];
   out.push(`; ${S.name}`, `; Lever Ariane Topo (estime : podomètre + boussole + baromètre)`, `; Exporté le ${new Date().toLocaleString("fr-FR")}`, `*begin ${n}`, `*title "${S.name.replace(/"/g, "'")}"`);
   out.push(`*declination ${S.decl.toFixed(1)} degrees`, `*units tape metres`, `*entrance ${S.stations[0].name}`, `*fix ${S.stations[0].name} 0 0 0`, ``, `*data normal from to tape compass clino`);
-  rows().forEach(({ sh, p, from, to }) => out.push(`${from.name}\t${to.name}\t${p.len.toFixed(2)}\t${p.az.toFixed(1)}\t${p.clino.toFixed(1)}` + (sh.note || sh.manual ? `\t; ${sh.manual ? (sh.src === "caméra" ? "visée caméra " : "visée manuelle ") : ""}${sh.note || ""}` : "")));
+  legs().forEach(({ sh, p, from, to, last }) => out.push(`${from}\t${to}\t${p.len.toFixed(2)}\t${p.az.toFixed(1)}\t${p.clino.toFixed(1)}` + (last && (sh.note || sh.manual) ? `\t; ${sh.manual ? (sh.src === "caméra" ? "visée caméra " : "visée manuelle ") : ""}${sh.note || ""}` : "")));
   const withDims = S.stations.filter(s => s.lrud);
   if (withDims.length) { out.push(``, `*data passage station left right up down`); withDims.forEach(s => out.push(`${s.name}\t${s.lrud.map(v => v.toFixed(1)).join("\t")}`)); }
   S.stations.filter(s => s.note).forEach(s => out.push(`; ${s.name} : ${s.note}`));
@@ -373,7 +439,7 @@ function exportSurvex() {
 function exportTherion() {
   const n = safeName(S.name), out = [];
   out.push(`encoding utf-8`, `# Lever Ariane Topo`, `survey ${n} -title "${S.name.replace(/"/g, "'")}"`, `  centreline`, `    date ${S.created.slice(0, 10).replace(/-/g, ".")}`, `    declination ${S.decl.toFixed(1)} degrees`, `    station ${S.stations[0].name} "${(S.stations[0].note || "entrée").replace(/"/g, "'")}" entrance`, `    data normal from to length compass clino`);
-  rows().forEach(({ p, from, to }) => out.push(`      ${from.name} ${to.name} ${p.len.toFixed(2)} ${p.az.toFixed(1)} ${p.clino.toFixed(1)}`));
+  legs().forEach(({ p, from, to }) => out.push(`      ${from} ${to} ${p.len.toFixed(2)} ${p.az.toFixed(1)} ${p.clino.toFixed(1)}`));
   const withDims = S.stations.filter(s => s.lrud);
   if (withDims.length) { out.push(`    data dimensions station left right up down`); withDims.forEach(s => out.push(`      ${s.name} ${s.lrud.map(v => v.toFixed(1)).join(" ")}`)); }
   out.push(`  endcentreline`, `endsurvey`, ``);
@@ -381,7 +447,7 @@ function exportTherion() {
 }
 function exportCSV() {
   const out = ["de;vers;longueur_m;azimut_mag_deg;pente_deg;gauche;droite;haut;bas;remarque"];
-  rows().forEach(({ sh, p, from, to }) => { const d = to.lrud || ["", "", "", ""]; out.push([from.name, to.name, fmt(p.len, 2), fmt(p.az, 1), fmt(p.clino, 1), ...d.map(v => v === "" ? "" : fmt(v, 1)), (sh.note || "").replace(/;/g, ",")].join(";")); });
+  legs().forEach(({ sh, p, from, to, lrud, last }) => { const d = lrud || ["", "", "", ""]; out.push([from, to, fmt(p.len, 2), fmt(p.az, 1), fmt(p.clino, 1), ...d.map(v => v === "" ? "" : fmt(v, 1)), last ? (sh.note || "").replace(/;/g, ",") : "intermédiaire"].join(";")); });
   return { name: safeName(S.name) + ".csv", mime: "text/csv", text: "﻿" + out.join("\n") };
 }
 function exportJSON() { return { name: safeName(S.name) + ".ariane.json", mime: "application/json", text: JSON.stringify(S, null, 1) }; }
@@ -503,16 +569,28 @@ function draw() {
 
   // Squelette
   cx.strokeStyle = COL.amber; cx.lineWidth = 2.5; cx.lineCap = "round";
+  const viaDots = [];
   S.shots.forEach(sh => {
     if (!G.pos[sh.from] || !G.pos[sh.to]) return;
-    const a = P(sh.from);
-    let b;
-    if (view.mode === "coupe" && G.ext[sh.to] < G.ext[sh.from]) { const v = shotVec(sh); b = toScreen([G.ext[sh.from] + Math.hypot(v[0], v[1]), G.pos[sh.to][2]]); }
-    else b = P(sh.to);
+    const path = shotPath(sh);
+    let scr;
+    if (view.mode === "coupe") {
+      // en coupe, abscisse développée le long du chemin, depuis la station de départ
+      let e = G.ext[sh.from] || 0; scr = [toScreen([e, path[0][2]])];
+      for (let i = 1; i < path.length; i++) { e += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); scr.push(toScreen([e, path[i][2]])); }
+    } else scr = path.map(q => toScreen(proj(q, 0)));
     cx.globalAlpha = sh.closure ? .6 : 1; cx.setLineDash(sh.closure ? [6, 4] : []);
-    cx.beginPath(); cx.moveTo(a[0], a[1]); cx.lineTo(b[0], b[1]); cx.stroke();
+    cx.beginPath(); scr.forEach((q, i) => i ? cx.lineTo(q[0], q[1]) : cx.moveTo(q[0], q[1])); cx.stroke();
+    for (let i = 1; i < scr.length - 1; i++) viaDots.push([scr[i], viaName(sh, i)]);
   });
   cx.globalAlpha = 1; cx.setLineDash([]);
+  // stations intermédiaires : petits cercles creux
+  cx.strokeStyle = COL.amber; cx.lineWidth = 1.5; cx.fillStyle = "#101215";
+  cx.font = "10px " + css("--sans"); cx.textBaseline = "middle";
+  viaDots.forEach(([q, name]) => {
+    cx.beginPath(); cx.arc(q[0], q[1], 3, 0, 7); cx.fill(); cx.stroke();
+    if (view.k > 25) { cx.fillStyle = COL.muted; cx.fillText(name, q[0] + 6, q[1] - 7); cx.fillStyle = "#101215"; }
+  });
 
   // Segment en cours
   const lp = livePos(), ls = toScreen(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y))), fs = P(L.from);
@@ -886,6 +964,9 @@ function sheetSettings() {
       <div class="field"><label for="sStep">Longueur de pas (m)</label><input id="sStep" inputmode="decimal" value="${fmt(prefs.stepLen, 2)}"></div>
       <div class="field"><label for="sDecl">Déclinaison (° Est +)</label><input id="sDecl" inputmode="decimal" value="${fmt(S.decl, 1)}"></div>
     </div>
+    <label class="check"><input type="checkbox" id="sVia"${prefs.via ? " checked" : ""}> Stations intermédiaires tirées de la trace</label>
+    <div class="field"><label for="sViaTol">Écart pour ajouter une station intermédiaire (m)</label><input id="sViaTol" inputmode="decimal" value="${fmt(prefs.viaTol, 1)}"></div>
+    <p class="hint">Quand la trace s'écarte de la ligne droite entre deux stations de plus de cet écart, un point intermédiaire est ajouté au squelette et aux exports. Plus petit = plus de détails, mais plus de bruit.</p>
     <div class="field"><label for="sCarry">Tenue du téléphone pendant la marche</label>
       <select id="sCarry">${CARRY.map((c, i) => `<option value="${i}"${i === prefs.carry ? " selected" : ""}>${c}</option>`).join("")}</select></div>
     <p class="hint">Sur la poitrine (bretelle, harnais, pochette), le téléphone doit rester droit et bien fixé : la direction de marche est alors celle du buste, plus besoin de viser avec le téléphone.</p>
@@ -895,6 +976,8 @@ function sheetSettings() {
     const sl = num($("#sStep").value), dc = num($("#sDecl").value);
     if (sl && sl > 0.2 && sl < 1.5) prefs.stepLen = sl;
     if (dc != null && Math.abs(dc) < 30) { S.decl = dc; prefs.decl = dc; }
+    prefs.via = $("#sVia").checked; const vt = num($("#sViaTol").value); if (vt && vt >= 0.3 && vt <= 20) prefs.viaTol = vt;
+    compute();
     prefs.carry = +$("#sCarry").value || 0; if (NATIVE && Android.setCarry) Android.setCarry(prefs.carry);
     S.name = $("#sName").value.trim() || S.name;
     store.set("ariane.prefs", prefs); save(); renderAll(); closeSheet(); toast("Réglages enregistrés");
