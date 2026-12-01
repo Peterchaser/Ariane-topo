@@ -539,7 +539,7 @@ function collect() {
   const pts = [];
   for (const id in G.pos) pts.push(proj(G.pos[id], G.ext[id]));
   const lp = livePos(); pts.push(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y)));
-  if (view.mode === "plan" && S.gps && S.gps.pts) S.gps.pts.forEach(q => pts.push([q[0], q[1], 0]));
+  if (view.mode !== "coupe" && S.gps && S.gps.pts) S.gps.pts.forEach(q => pts.push(projENZ(q[0], q[1], 0)));
   return pts;
 }
 function fitView() {
@@ -636,18 +636,20 @@ function draw() {
     const h = (sens.head + S.decl) * D2R;
     cx.strokeStyle = COL.fg; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(ls[0], ls[1]); cx.lineTo(ls[0] + 22 * Math.sin(h), ls[1] - 22 * Math.cos(h)); cx.stroke();
   }
-  if (view.mode === "plan") drawGps();
+  if (view.mode !== "coupe") drawGps();
   drawOverlay(W, H);
 }
 /* Trace GPS (bleu clair) et, pour chaque station levée avec le GPS actif, l'écart entre la station et le GPS */
 function drawGps() {
   const g = S.gps; if (!g || !g.pts || !g.pts.length) return;
+  // en 3D, l'altitude GPS est trop imprécise : la trace est posée sur le plan de l'entrée (z = 0)
+  const T = (e, n, z) => toScreen(projENZ(e, n, z || 0));
   cx.strokeStyle = COL.gps || "#4cc3ff"; cx.lineWidth = 2; cx.globalAlpha = .85; cx.setLineDash([]);
-  cx.beginPath(); g.pts.forEach((q, i) => { const s = toScreen([q[0], q[1]]); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); }); cx.stroke();
+  cx.beginPath(); g.pts.forEach((q, i) => { const s = T(q[0], q[1]); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); }); cx.stroke();
   cx.lineWidth = 1.5;
   S.shots.forEach(sh => {
     if (!sh.gps || !G.pos[sh.to]) return;
-    const p = G.pos[sh.to], t = trueXY(p[0], p[1]), a = toScreen(t), b = toScreen([sh.gps[0], sh.gps[1]]);
+    const p = G.pos[sh.to], t = trueXY(p[0], p[1]), a = T(t[0], t[1], p[2]), b = T(sh.gps[0], sh.gps[1], p[2]);
     cx.setLineDash([3, 3]); cx.beginPath(); cx.moveTo(a[0], a[1]); cx.lineTo(b[0], b[1]); cx.stroke(); cx.setLineDash([]);
     cx.beginPath(); cx.moveTo(b[0] - 5, b[1] - 5); cx.lineTo(b[0] + 5, b[1] + 5); cx.moveTo(b[0] + 5, b[1] - 5); cx.lineTo(b[0] - 5, b[1] + 5); cx.stroke();
   });
@@ -747,14 +749,17 @@ function drawGrid3D() {
   line(a, 0, b, 0, COL["ax-x"], .85, 1.5);   // axe X (Est)
   line(0, c, 0, d, COL["ax-y"], .85, 1.5);   // axe Y (Nord)
   // Axe Z gradué, vertical à l'entrée, couvrant toute la hauteur de la cavité
-  const zs = niceStep(Math.max(G.zmax - G.zmin, 4) / 5);
+  let zs = niceStep(Math.max(G.zmax - G.zmin, 4) / 5);
+  // au moins 18 px entre deux graduations, sinon les étiquettes se chevauchent
+  while (zs < 1000 && Math.abs(toScreen(projENZ(0, 0, zs))[1] - toScreen(projENZ(0, 0, 0))[1]) < 18) zs = niceStep(zs * 1.01);
   const z0 = Math.floor(Math.min(0, G.zmin) / zs) * zs, z1 = Math.ceil(Math.max(0, G.zmax) / zs) * zs;
   gridLine(toScreen(projENZ(0, 0, z0)), toScreen(projENZ(0, 0, z1)), COL["ax-z"], .85, 1.5);
   cx.font = "600 11px " + css("--sans"); cx.textAlign = "left"; cx.textBaseline = "middle";
   for (let z = z0; z <= z1 + 1e-9; z += zs) {
     const q = toScreen(projENZ(0, 0, z)), zz = Math.round(z / zs) * zs;
     gridLine([q[0] - 5, q[1]], [q[0] + 5, q[1]], COL["ax-z"], .9, 1.5);
-    zLabel(zz, q[0] + 9, q[1], zs);
+    const lw = cx.measureText("−000 m").width + 14;
+    zLabel(zz, q[0] + 9 + lw > cv.clientWidth ? q[0] - lw - 4 : q[0] + 9, q[1], zs);
   }
   cx.globalAlpha = 1;
   view.gridStep = step;
