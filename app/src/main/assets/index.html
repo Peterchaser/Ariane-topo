@@ -186,15 +186,16 @@ const A = window.A = {
   onGps(lat, lon, alt, acc, decl) {
     sens.gpsAcc = acc; sens.gpsDecl = decl; sens.gpsT = Date.now();
     const g = S.gps; if (!g || !g.on) return;
+    if (L && L.paused) { updateChips(); return; }   // lever en pause : on n'enregistre pas le GPS
     if (acc > 25) { if (g.lat0 == null && !sens.gpsWarned) { sens.gpsWarned = true; toast(`GPS encore imprécis (± ${Math.round(acc)} m) : attends à découvert avant de partir`); } updateChips(); return; }
     if (g.lat0 == null) {
       g.lat0 = lat; g.lon0 = lon;
-      const lp = livePos(); g.anchor = trueXY(lp[0], lp[1]); g.pts = [];
+      const lp = livePos(); g.anchor = trueXY(lp[0], lp[1]); g.pts = g.pts || [];
       toast(`GPS calé sur la position actuelle (± ${Math.round(acc)} m). Déclinaison ici : ${fmt(decl, 1)}°`);
     }
     const e = (lon - g.lon0) * Math.cos(g.lat0 * D2R) * 111320 + g.anchor[0], n = (lat - g.lat0) * 110540 + g.anchor[1];
     sens.gpsNow = [e, n, acc];
-    const last = g.pts[g.pts.length - 1];
+    const last = g.pts[g.pts.length - 1] || null;
     if (!last || Math.hypot(e - last[0], n - last[1]) > 2.5) g.pts.push([+e.toFixed(1), +n.toFixed(1), Math.round(acc)]);
     updateChips(); scheduleLive(); saveSoon();
   },
@@ -541,7 +542,7 @@ function collect() {
   const pts = [];
   for (const id in G.pos) pts.push(proj(G.pos[id], G.ext[id]));
   const lp = livePos(); pts.push(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y)));
-  if (view.mode !== "coupe" && S.gps && S.gps.pts) S.gps.pts.forEach(q => pts.push(projENZ(q[0], q[1], 0)));
+  if (view.mode !== "coupe" && S.gps && S.gps.pts) S.gps.pts.forEach(q => { if (q) pts.push(projENZ(q[0], q[1], 0)); });
   return pts;
 }
 function fitView() {
@@ -647,7 +648,8 @@ function drawGps() {
   // en 3D, l'altitude GPS est trop imprécise : la trace est posée sur le plan de l'entrée (z = 0)
   const T = (e, n, z) => toScreen(projENZ(e, n, z || 0));
   cx.strokeStyle = COL.gps || "#4cc3ff"; cx.lineWidth = 2; cx.globalAlpha = .85; cx.setLineDash([]);
-  cx.beginPath(); g.pts.forEach((q, i) => { const s = T(q[0], q[1]); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); }); cx.stroke();
+  cx.beginPath(); let pen = false;
+  g.pts.forEach(q => { if (!q) { pen = false; return; } const s = T(q[0], q[1]); pen ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); pen = true; }); cx.stroke();
   cx.lineWidth = 1.5;
   S.shots.forEach(sh => {
     if (!sh.gps || !G.pos[sh.to]) return;
@@ -664,7 +666,7 @@ function sheetGps() {
     const p = G.pos[sh.to], t = trueXY(p[0], p[1]), d = Math.hypot(t[0] - sh.gps[0], t[1] - sh.gps[1]);
     return { name: stationById(sh.to).name, d, acc: sh.gps[2], ext: G.ext[sh.to] || 0 };
   });
-  const gl = (g.pts || []).reduce((a, q, i, arr) => i ? a + Math.hypot(q[0] - arr[i - 1][0], q[1] - arr[i - 1][1]) : 0, 0);
+  const gl = (g.pts || []).reduce((a, q, i, arr) => i && q && arr[i - 1] ? a + Math.hypot(q[0] - arr[i - 1][0], q[1] - arr[i - 1][1]) : a, 0);
   const lastR = rowsG[rowsG.length - 1];
   const declHint = sens.gpsDecl != null && Math.abs(sens.gpsDecl - S.decl) > 1
     ? `<p class="hint" style="color:var(--warn)">Déclinaison calculée ici par le GPS : ${fmt(sens.gpsDecl, 1)}°, ta topo utilise ${fmt(S.decl, 1)}°.</p><button class="btn" id="gDecl" type="button">Utiliser ${fmt(sens.gpsDecl, 1)}°</button>` : "";
@@ -1127,7 +1129,10 @@ function sheetMenu() {
 
 /* ---------- Boutons ---------- */
 $("#station").onclick = () => addStation();
-$("#aPause").onclick = () => { L.paused = !L.paused; save(); renderLive(); toast(L.paused ? "Pause : les pas ne sont plus comptés" : "Lever repris"); };
+$("#aPause").onclick = () => {
+  L.paused = !L.paused;
+  // à la reprise, le GPS est recalé sur la position actuelle du lever (nouveau tronçon de trace)
+  if (!L.paused && S.gps && S.gps.on && S.gps.pts && S.gps.pts.length) { S.gps.lat0 = null; S.gps.pts.push(null); } save(); renderLive(); toast(L.paused ? "Pause : les pas ne sont plus comptés" : "Lever repris"); };
 $("#aManual").onclick = () => sheetManual();
 $("#aDims").onclick = () => sheetStation(L.from);
 $("#aMore").onclick = sheetBranch;
