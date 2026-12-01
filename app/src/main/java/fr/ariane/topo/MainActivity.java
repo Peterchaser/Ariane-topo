@@ -141,7 +141,12 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
-        if (code == 9) { if (gpsWanted) startGpsNow(); return; }
+        if (code == 9) {
+            boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
+            if (ok && gpsWanted) startGpsNow();
+            else if (!ok) js("A.onGpsOff('Autorisation de position refusée : active-la dans Paramètres › Applications › Ariane Topo › Autorisations')");
+            return;
+        }
         registerSensors();
     }
 

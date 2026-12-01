@@ -165,7 +165,8 @@ function newSurvey(name) {
     decl: prefs.decl,
     stations: [{ id: 0, name: "0", note: "Entrée", lrud: null }],
     shots: [],
-    nextId: 1
+    nextId: 1,
+    gps: prefs.gpsOn ? { on: true, pts: [] } : undefined
   };
 }
 let S = null;      // topo en cours
@@ -185,7 +186,7 @@ const A = window.A = {
   onGps(lat, lon, alt, acc, decl) {
     sens.gpsAcc = acc; sens.gpsDecl = decl; sens.gpsT = Date.now();
     const g = S.gps; if (!g || !g.on) return;
-    if (acc > 25) { updateChips(); return; }
+    if (acc > 25) { if (g.lat0 == null && !sens.gpsWarned) { sens.gpsWarned = true; toast(`GPS encore imprécis (± ${Math.round(acc)} m) : attends à découvert avant de partir`); } updateChips(); return; }
     if (g.lat0 == null) {
       g.lat0 = lat; g.lon0 = lon;
       const lp = livePos(); g.anchor = trueXY(lp[0], lp[1]); g.pts = [];
@@ -197,7 +198,7 @@ const A = window.A = {
     if (!last || Math.hypot(e - last[0], n - last[1]) > 2.5) g.pts.push([+e.toFixed(1), +n.toFixed(1), Math.round(acc)]);
     updateChips(); scheduleLive(); saveSoon();
   },
-  onGpsOff(msg) { toast(msg); if (S.gps) S.gps.on = false; updateChips(); },
+  onGpsOff(msg) { toast(msg); if (S.gps) S.gps.on = false; prefs.gpsOn = false; store.set("ariane.prefs", prefs); updateChips(); },
   onPress(hPa) {
     const alt = 44330 * (1 - Math.pow(hPa / 1013.25, 1 / 5.255));
     if (sens.alt == null && L && L.altRef == null) L.altRef = alt;
@@ -423,6 +424,7 @@ function loadSurvey(id) {
   const s = store.get("ariane.s." + id, null); if (!s) return false;
   S = s; L = store.get("ariane.live." + id, null) || freshLive(S.stations[S.stations.length - 1].id);
   L.altRef = sens.alt; L.z = 0; // la pression a pu changer : on repart du niveau actuel
+  if (prefs.gpsOn) { S.gps = S.gps || { pts: [] }; if (!S.gps.on) { S.gps.on = true; S.gps.lat0 = null; } }
   compute(); return true;
 }
 
@@ -680,6 +682,7 @@ function sheetGps() {
   $("#gToggle").onclick = () => {
     S.gps = S.gps || { on: false, pts: [] };
     S.gps.on = !S.gps.on;
+    prefs.gpsOn = S.gps.on; store.set("ariane.prefs", prefs);
     if (NATIVE && Android.setGps) Android.setGps(S.gps.on);
     else if (S.gps.on) toast("Démo : le GPS ne fonctionne que dans l'appli sur le téléphone");
     save(); updateChips(); closeSheet(); toast(S.gps.on ? "GPS démarré : attends le calage avant de marcher" : "GPS arrêté");
