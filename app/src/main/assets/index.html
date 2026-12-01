@@ -178,7 +178,7 @@ let calib = null; // étalonnage du pas en cours
 const A = window.A = {
   onCaps(step, rot, baro) { sens.caps = { step, rot, baro }; updateChips(); },
   onRot(h, p, acc, magAcc, disturbed) { sens.head = h; sens.pitch = p; sens.headAcc = acc; sens.magAcc = magAcc; sens.magDist = !!disturbed; scheduleLive(); },
-  onHw(n) { sens.hwTotal = n; },
+  onHw(n) { sens.hwTotal = n; sens.hwEver = true; },
   onPress(hPa) {
     const alt = 44330 * (1 - Math.pow(hPa / 1013.25, 1 / 5.255));
     if (sens.alt == null && L && L.altRef == null) L.altRef = alt;
@@ -194,6 +194,12 @@ const A = window.A = {
     const h = sens.head * D2R;
     for (let i = 0; i < n; i++) { L.x += sl * Math.sin(h); L.y += sl * Math.cos(h); L.steps++; }
     L.track.push([L.x, L.y, L.z]);
+    // Garde-fou véhicule : tous les 40 pas, si le podomètre du téléphone (qui a déjà fonctionné) n'a rien compté,
+    // ce sont sans doute des vibrations (métro, voiture) et pas de la marche
+    if (L.steps % 40 === 0) {
+      if (sens.hwEver && (sens.hwTotal || 0) === L.hwMark) toast("Le téléphone ne reconnaît pas de marche : es-tu dans un véhicule ? Mets le lever en pause.");
+      L.hwMark = sens.hwTotal || 0;
+    }
     scheduleLive(); saveSoon();
   },
   back() {
@@ -883,7 +889,7 @@ function sheetSettings() {
     <div class="field"><label for="sCarry">Tenue du téléphone pendant la marche</label>
       <select id="sCarry">${CARRY.map((c, i) => `<option value="${i}"${i === prefs.carry ? " selected" : ""}>${c}</option>`).join("")}</select></div>
     <p class="hint">Sur la poitrine (bretelle, harnais, pochette), le téléphone doit rester droit et bien fixé : la direction de marche est alors celle du buste, plus besoin de viser avec le téléphone.</p>
-    <p class="hint">Déclinaison magnétique : environ +2° en France en 2026 (consulte la valeur exacte pour ton massif). La longueur de pas ne s'applique qu'aux prochains pas.</p>
+    <p class="hint">Déclinaison magnétique (2026, environ) : +2° en France, −14° à Montréal ; à l'ouest elle est négative. Consulte la valeur exacte pour ton massif. La longueur de pas ne s'applique qu'aux prochains pas.</p>
     <button class="btn primary" id="sOk" type="button">Enregistrer</button>`);
   $("#sOk").onclick = () => {
     const sl = num($("#sStep").value), dc = num($("#sDecl").value);
