@@ -10,7 +10,7 @@
   --bg:#14161a; --panel:#1d2026; --line:#2c3038; --fg:#eceae4; --muted:#9a9ca3;
   --amber:#f2b84b; --amber-ink:#1a1407; --rock:#6f7480; --ok:#6cc68a; --warn:#f0a03c; --bad:#ef6b5b;
   --wall:rgba(242,184,75,.16); --track:rgba(150,170,210,.55);
-  --grid:rgb(150,160,180); --ax-x:#ff3352; --ax-y:#8bdc00; --ax-z:#2890ff;
+  --grid:rgb(150,160,180); --ax-x:#ff3352; --ax-y:#8bdc00; --ax-z:#2890ff; --gps:#4cc3ff;
   --sans:"Roboto","Noto Sans",system-ui,sans-serif; --mono:"Roboto Mono","Droid Sans Mono",monospace;
   color-scheme:dark;
 }
@@ -94,6 +94,7 @@ tr.tap:active td{background:var(--line)}
       <div class="chip" id="cMag" title="Boussole"><i></i>Cap</div>
       <div class="chip" id="cBaro" title="Baromètre"><i></i>Baro</div>
       <div class="chip" id="cStep" title="Podomètre"><i></i>Pas</div>
+      <div class="chip" id="cGps" title="GPS de comparaison" hidden><i></i>GPS</div>
     </div>
     <button class="iconbtn" id="menuBtn" type="button" aria-label="Menu">☰</button>
   </header>
@@ -179,6 +180,24 @@ const A = window.A = {
   onCaps(step, rot, baro) { sens.caps = { step, rot, baro }; updateChips(); },
   onRot(h, p, acc, magAcc, disturbed) { sens.head = h; sens.pitch = p; sens.headAcc = acc; sens.magAcc = magAcc; sens.magDist = !!disturbed; scheduleLive(); },
   onHw(n) { sens.hwTotal = n; sens.hwEver = true; },
+  /* GPS de comparaison : position convertie en mètres (Est, Nord géographiques) autour du premier point,
+     puis calée sur la position du lever au moment du premier point précis. */
+  onGps(lat, lon, alt, acc, decl) {
+    sens.gpsAcc = acc; sens.gpsDecl = decl; sens.gpsT = Date.now();
+    const g = S.gps; if (!g || !g.on) return;
+    if (acc > 25) { updateChips(); return; }
+    if (g.lat0 == null) {
+      g.lat0 = lat; g.lon0 = lon;
+      const lp = livePos(); g.anchor = trueXY(lp[0], lp[1]); g.pts = [];
+      toast(`GPS calé sur la position actuelle (± ${Math.round(acc)} m). Déclinaison ici : ${fmt(decl, 1)}°`);
+    }
+    const e = (lon - g.lon0) * Math.cos(g.lat0 * D2R) * 111320 + g.anchor[0], n = (lat - g.lat0) * 110540 + g.anchor[1];
+    sens.gpsNow = [e, n, acc];
+    const last = g.pts[g.pts.length - 1];
+    if (!last || Math.hypot(e - last[0], n - last[1]) > 2.5) g.pts.push([+e.toFixed(1), +n.toFixed(1), Math.round(acc)]);
+    updateChips(); scheduleLive(); saveSoon();
+  },
+  onGpsOff(msg) { toast(msg); if (S.gps) S.gps.on = false; updateChips(); },
   onPress(hPa) {
     const alt = 44330 * (1 - Math.pow(hPa / 1013.25, 1 / 5.255));
     if (sens.alt == null && L && L.altRef == null) L.altRef = alt;
@@ -319,6 +338,7 @@ function addStation(opts = {}) {
   const st = { id, name: String(id), note: "", lrud: null };
   S.stations.push(st);
   S.shots.push({ id: "v" + id, from: L.from, to: id, dx: vec[0], dy: vec[1], dz: vec[2], steps: opts.manual ? 0 : L.steps, stairSteps: opts.manual ? 0 : (L.stairSteps || 0), hwSteps: opts.manual ? 0 : (sens.hwTotal || 0) - (L.hw0 || 0), manual: !!opts.manual, src: opts.src || (opts.manual ? "manuel" : "pas"), note: opts.note || "", track: opts.track || (opts.manual ? null : L.track.map(t => t.map(v => +v.toFixed(2)))), t: Date.now() });
+  if (S.gps && S.gps.on && sens.gpsNow && Date.now() - sens.gpsT < 5000 && sens.gpsNow[2] <= 25) S.shots[S.shots.length - 1].gps = sens.gpsNow.map(v => +v.toFixed(1));
   L = freshLive(id);
   vibrate(60); compute(); save(); renderAll();
   toast(`Station S${st.name} · ${fmt(p.len)} m · ${Math.round(norm360(p.az + S.decl))}°`);
@@ -484,6 +504,8 @@ function updateChips() {
   else if (sens.head == null) chip($("#cMag"), "", "Cap");
   else if (sens.magDist) chip($("#cMag"), "warn", "Métal");
   else chip($("#cMag"), sens.magAcc >= 3 ? "ok" : sens.magAcc === 2 ? "warn" : "bad", sens.headAcc > 0 ? "±" + Math.round(sens.headAcc) + "°" : "Cap");
+  const gOn = !!(S && S.gps && S.gps.on); $("#cGps").hidden = !gOn;
+  if (gOn) { const fresh = sens.gpsT && Date.now() - sens.gpsT < 5000; chip($("#cGps"), !fresh ? "" : sens.gpsAcc <= 10 ? "ok" : sens.gpsAcc <= 25 ? "warn" : "bad", fresh ? "GPS ±" + Math.round(sens.gpsAcc) : "GPS…"); }
   chip($("#cBaro"), c.baro === false ? "bad" : sens.alt != null ? "ok" : "", "Baro");
   chip($("#cStep"), c.step === false ? "bad" : sens.stepSeen ? "ok" : "", sens.stepSeen ? "Pas " + sens.stepCount : "Pas");
 }
@@ -517,6 +539,7 @@ function collect() {
   const pts = [];
   for (const id in G.pos) pts.push(proj(G.pos[id], G.ext[id]));
   const lp = livePos(); pts.push(proj(lp, (G.ext[L.from] || 0) + Math.hypot(L.x, L.y)));
+  if (view.mode === "plan" && S.gps && S.gps.pts) S.gps.pts.forEach(q => pts.push([q[0], q[1], 0]));
   return pts;
 }
 function fitView() {
@@ -534,7 +557,7 @@ function draw() {
   if (!S) return;
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
-  if (!COL.amber) ["--amber", "--fg", "--muted", "--line", "--wall", "--track", "--rock", "--ok", "--grid", "--ax-x", "--ax-y", "--ax-z"].forEach(k => COL[k.slice(2)] = css(k));
+  if (!COL.amber) ["--amber", "--fg", "--muted", "--line", "--wall", "--track", "--rock", "--ok", "--grid", "--ax-x", "--ax-y", "--ax-z", "--gps"].forEach(k => COL[k.slice(2)] = css(k));
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
   if (view.follow) fitView();
   drawGrid(W, H);
@@ -613,7 +636,54 @@ function draw() {
     const h = (sens.head + S.decl) * D2R;
     cx.strokeStyle = COL.fg; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(ls[0], ls[1]); cx.lineTo(ls[0] + 22 * Math.sin(h), ls[1] - 22 * Math.cos(h)); cx.stroke();
   }
+  if (view.mode === "plan") drawGps();
   drawOverlay(W, H);
+}
+/* Trace GPS (bleu clair) et, pour chaque station levée avec le GPS actif, l'écart entre la station et le GPS */
+function drawGps() {
+  const g = S.gps; if (!g || !g.pts || !g.pts.length) return;
+  cx.strokeStyle = COL.gps || "#4cc3ff"; cx.lineWidth = 2; cx.globalAlpha = .85; cx.setLineDash([]);
+  cx.beginPath(); g.pts.forEach((q, i) => { const s = toScreen([q[0], q[1]]); i ? cx.lineTo(s[0], s[1]) : cx.moveTo(s[0], s[1]); }); cx.stroke();
+  cx.lineWidth = 1.5;
+  S.shots.forEach(sh => {
+    if (!sh.gps || !G.pos[sh.to]) return;
+    const p = G.pos[sh.to], t = trueXY(p[0], p[1]), a = toScreen(t), b = toScreen([sh.gps[0], sh.gps[1]]);
+    cx.setLineDash([3, 3]); cx.beginPath(); cx.moveTo(a[0], a[1]); cx.lineTo(b[0], b[1]); cx.stroke(); cx.setLineDash([]);
+    cx.beginPath(); cx.moveTo(b[0] - 5, b[1] - 5); cx.lineTo(b[0] + 5, b[1] + 5); cx.moveTo(b[0] + 5, b[1] - 5); cx.lineTo(b[0] - 5, b[1] + 5); cx.stroke();
+  });
+  cx.globalAlpha = 1;
+}
+/* Comparaison chiffrée lever / GPS */
+function sheetGps() {
+  const g = S.gps || {};
+  const rowsG = S.shots.filter(sh => sh.gps && G.pos[sh.to]).map(sh => {
+    const p = G.pos[sh.to], t = trueXY(p[0], p[1]), d = Math.hypot(t[0] - sh.gps[0], t[1] - sh.gps[1]);
+    return { name: stationById(sh.to).name, d, acc: sh.gps[2], ext: G.ext[sh.to] || 0 };
+  });
+  const gl = (g.pts || []).reduce((a, q, i, arr) => i ? a + Math.hypot(q[0] - arr[i - 1][0], q[1] - arr[i - 1][1]) : 0, 0);
+  const lastR = rowsG[rowsG.length - 1];
+  const declHint = sens.gpsDecl != null && Math.abs(sens.gpsDecl - S.decl) > 1
+    ? `<p class="hint" style="color:var(--warn)">Déclinaison calculée ici par le GPS : ${fmt(sens.gpsDecl, 1)}°, ta topo utilise ${fmt(S.decl, 1)}°.</p><button class="btn" id="gDecl" type="button">Utiliser ${fmt(sens.gpsDecl, 1)}°</button>` : "";
+  openSheet(`
+    <h2>Comparaison avec le GPS</h2>
+    <p class="hint">À utiliser dehors, ciel dégagé. Le GPS lui-même a une erreur de 3 à 10 m (indiquée « ± »). La trace GPS est en bleu clair, les croix montrent où le GPS place chaque station.</p>
+    <button class="btn ${g.on ? "" : "primary"}" id="gToggle" type="button">${g.on ? "Arrêter le GPS" : "Démarrer le GPS de comparaison"}</button>
+    ${declHint}
+    ${rowsG.length ? `<div class="row"><div class="big">${fmt(lastR.d, 1)} m<small>écart à S${esc(lastR.name)}</small></div><div class="big">${lastR.ext > 0 ? fmt(100 * lastR.d / lastR.ext, 1) + " %" : "—"}<small>du trajet levé</small></div></div>
+    <table><thead><tr><th>Station</th><th>Parcouru m</th><th>Écart m</th><th>GPS ±m</th></tr></thead><tbody>
+    ${rowsG.map(r => `<tr><td>S${esc(r.name)}</td><td>${fmt(r.ext, 0)}</td><td>${fmt(r.d, 1)}</td><td>${r.acc}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="hint">Aucune station levée avec le GPS actif pour l'instant. Démarre le GPS, attends le calage, puis marche et pose des stations.</p>`}
+    ${g.pts && g.pts.length > 1 ? `<p class="hint" style="margin-top:12px">Longueur de la trace GPS : ${fmt(gl, 0)} m.</p>` : ""}
+    ${g.pts && g.pts.length ? `<button class="btn danger" id="gClear" type="button">Effacer la trace GPS</button>` : ""}`);
+  $("#gToggle").onclick = () => {
+    S.gps = S.gps || { on: false, pts: [] };
+    S.gps.on = !S.gps.on;
+    if (NATIVE && Android.setGps) Android.setGps(S.gps.on);
+    else if (S.gps.on) toast("Démo : le GPS ne fonctionne que dans l'appli sur le téléphone");
+    save(); updateChips(); closeSheet(); toast(S.gps.on ? "GPS démarré : attends le calage avant de marcher" : "GPS arrêté");
+  };
+  if ($("#gDecl")) $("#gDecl").onclick = () => { S.decl = +sens.gpsDecl.toFixed(1); prefs.decl = S.decl; store.set("ariane.prefs", prefs); save(); renderAll(); sheetGps(); toast("Déclinaison mise à jour"); };
+  if ($("#gClear")) $("#gClear").onclick = () => { S.gps = { on: S.gps.on, pts: [] }; S.shots.forEach(sh => delete sh.gps); save(); renderAll(); closeSheet(); toast("Trace GPS effacée"); };
 }
 const niceStep = target => { for (const s of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) if (s >= target) return s; return 1000; };
 /* Grille de fond façon logiciel 3D : lignes fines, une ligne forte toutes les 5,
@@ -1032,6 +1102,7 @@ function sheetMenu() {
     <button type="button" id="oCal"><em>⟷</em><span>Étalonner mon pas<br><small>Actuel : ${fmt(prefs.stepLen, 2)} m</small></span></button>
     <button type="button" id="oSet"><em>⚙</em><span>Réglages<br><small>Nom, déclinaison, longueur de pas</small></span></button>
     <button type="button" id="oList"><em>▤</em><span>Mes topos</span></button>
+    <button type="button" id="oGps"><em>⌖</em><span>Comparer avec le GPS<br><small>Vérifier les courbes, dehors</small></span></button>
     <button type="button" id="oBlack"><em>◐</em><span>Écran noir<br><small>Économise la batterie, le lever continue</small></span></button>
   </div>`);
   $("#oShots").onclick = sheetShots;
@@ -1043,6 +1114,7 @@ function sheetMenu() {
   $("#oSet").onclick = sheetSettings;
   $("#oList").onclick = sheetSurveys;
   $("#oBlack").onclick = () => { closeSheet(); $("#black").hidden = false; };
+  $("#oGps").onclick = sheetGps;
 }
 
 /* ---------- Boutons ---------- */
@@ -1060,7 +1132,7 @@ $("#black").onclick = () => $("#black").hidden = true;
   const cur = store.get("ariane.cur", null);
   if (!(cur && loadSurvey(cur))) { S = newSurvey(); L = freshLive(0); compute(); save(); }
   renderAll();
-  if (NATIVE) { Android.ready(); if (Android.setCarry) Android.setCarry(prefs.carry || 0); }
+  if (NATIVE) { Android.ready(); if (Android.setCarry) Android.setCarry(prefs.carry || 0); if (S.gps && S.gps.on && Android.setGps) Android.setGps(true); }
   else startDemo();
 })();
 

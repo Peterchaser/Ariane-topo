@@ -9,6 +9,10 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.GeomagneticField;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -137,7 +141,36 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        if (code == 9) { if (gpsWanted) startGpsNow(); return; }
         registerSensors();
+    }
+
+    // ---------- GPS de comparaison (en extérieur) ----------
+    private LocationManager lm;
+    private boolean gpsWanted = false;
+    private final LocationListener gpsListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(Location l) {
+            GeomagneticField g = new GeomagneticField((float) l.getLatitude(), (float) l.getLongitude(), (float) l.getAltitude(), l.getTime());
+            js(String.format(Locale.US, "A.onGps(%.7f,%.7f,%.1f,%.1f,%.2f)", l.getLatitude(), l.getLongitude(),
+                    l.getAltitude(), l.hasAccuracy() ? l.getAccuracy() : 99.0, g.getDeclination()));
+        }
+        @Override public void onProviderEnabled(String p) { }
+        @Override public void onProviderDisabled(String p) { js("A.onGpsOff('GPS désactivé dans les réglages du téléphone')"); }
+        @Override public void onStatusChanged(String p, int s, Bundle b) { }
+    };
+
+    private void startGpsNow() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 9);
+            return;
+        }
+        if (lm == null) lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener);
+        } catch (Exception e) {
+            js("A.onGpsOff('GPS indisponible')");
+        }
     }
 
     @Override
@@ -165,6 +198,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onDestroy() {
         sm.unregisterListener(this);
+        if (lm != null) lm.removeUpdates(gpsListener);
         super.onDestroy();
     }
 
@@ -332,6 +366,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         @JavascriptInterface
         public void startArShot(String mode) {
             runOnUiThread(() -> startActivityForResult(new Intent(MainActivity.this, ArShotActivity.class).putExtra(ArShotActivity.EXTRA_MODE, mode), REQ_AR));
+        }
+
+        @JavascriptInterface
+        public void setGps(boolean on) {
+            runOnUiThread(() -> {
+                gpsWanted = on;
+                if (on) startGpsNow();
+                else if (lm != null) lm.removeUpdates(gpsListener);
+            });
         }
 
         @JavascriptInterface
